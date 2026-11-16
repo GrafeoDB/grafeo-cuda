@@ -3,15 +3,15 @@ use grafeo_core::graph::Direction;
 use grafeo_core::graph::GraphStore;
 
 use crate::error::CudaError;
+use crate::shape::GraphShape;
 
 /// CSR (Compressed Sparse Row) arrays ready for GPU transfer.
 ///
 /// Exported from a Grafeo `GraphStore`. Node IDs are remapped to contiguous
 /// 0-based u32 indices.
 ///
-/// Every builder in this module produces a CSR that passes [`validate_csr`]:
-/// offsets start at 0 and never decrease, every target is a valid node index,
-/// and each neighbor list is strictly increasing (sorted, no duplicates).
+/// Every builder in this module produces a CSR that passes [`validate_csr`]
+/// for its [`shape`](Self::shape).
 #[derive(Debug, Clone)]
 pub struct CsrArrays {
     /// Row pointer array: `offsets[i]` is the start index in `targets` for node `i`.
@@ -27,15 +27,19 @@ pub struct CsrArrays {
 
     /// Number of entries in `targets` (may be > logical edge count for symmetric CSR).
     pub num_edges: u32,
+
+    /// How the arrays represent the graph.
+    pub shape: GraphShape,
 }
 
 impl CsrArrays {
     /// Checks the structural invariants the GPU kernels rely on.
     ///
-    /// Equivalent to [`validate_csr`] on `offsets` and `targets`, plus a check
-    /// that `num_nodes` and `num_edges` agree with the array lengths.
+    /// Equivalent to [`validate_csr`] on `offsets` and `targets` for `shape`,
+    /// plus a check that `num_nodes` and `num_edges` agree with the array
+    /// lengths.
     pub fn validate(&self) -> Result<(), CudaError> {
-        validate_csr(&self.offsets, &self.targets)?;
+        validate_csr(&self.offsets, &self.targets, self.shape)?;
         let nodes = self.offsets.len() - 1;
         if self.num_nodes as usize != nodes {
             return Err(CudaError::InvalidCsr(format!(
@@ -54,21 +58,26 @@ impl CsrArrays {
     }
 }
 
-/// Checks that `offsets` and `targets` form a well-formed CSR graph.
+/// Checks that `offsets` and `targets` form a well-formed CSR graph of `shape`.
 ///
 /// The GPU kernels index both arrays without bounds checks, so a malformed CSR
 /// would make them read (and for some kernels write) outside their buffers.
 /// [`GpuGraph`](crate::GpuGraph) calls this before every transfer.
 ///
-/// Requirements:
+/// Requirements for both shapes:
 /// - `offsets` is non-empty and `offsets[0] == 0`
 /// - `offsets` never decreases and `offsets[n] == targets.len()`
 /// - both lengths fit in `u32`
 /// - every target is a node index below `offsets.len() - 1`
-/// - every neighbor list is strictly increasing (sorted, without duplicates),
-///   which the merge and binary-search intersections in triangle counting and
-///   k-truss depend on
-pub fn validate_csr(offsets: &[u32], targets: &[u32]) -> Result<(), CudaError> {
+///
+/// [`GraphShape::Directed`]: every neighbor list is sorted ascending;
+/// duplicates (parallel edges) and self-loops are allowed.
+///
+/// [`GraphShape::Symmetric`]: every neighbor list is strictly increasing
+/// (sorted, without duplicates), which the merge and binary-search
+/// intersections in triangle counting and k-truss depend on, and no node lists
+/// itself.
+pub fn validate_csr(offsets: &[u32], targets: &[u32], shape: GraphShape) -> Result<(), CudaError> {
     let Some((&first, _)) = offsets.split_first() else {
         return Err(CudaError::InvalidCsr(
             "offsets must have num_nodes + 1 entries, got an empty array".to_string(),
@@ -108,15 +117,68 @@ pub fn validate_csr(offsets: &[u32], targets: &[u32]) -> Result<(), CudaError> {
                     "node {node} has neighbor {target}, but there are only {num_nodes} nodes"
                 )));
             }
-            if position > 0 && list[position - 1] >= target {
+            if position > 0 {
+                let previous = list[position - 1];
+                match shape {
+                    GraphShape::Directed if previous > target => {
+                        return Err(CudaError::InvalidCsr(format!(
+                            "neighbor list of node {node} is not sorted ({previous} then {target})"
+                        )));
+                    }
+                    GraphShape::Symmetric if previous >= target => {
+                        return Err(CudaError::InvalidCsr(format!(
+                            "neighbor list of node {node} is not strictly increasing \
+                             ({previous} then {target})"
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+            if shape == GraphShape::Symmetric && target as usize == node {
                 return Err(CudaError::InvalidCsr(format!(
-                    "neighbor list of node {node} is not strictly increasing                      ({} then {target})",
-                    list[position - 1]
+                    "node {node} has a self-loop, which a symmetric graph cannot hold"
                 )));
             }
         }
     }
     Ok(())
+}
+
+/// The reverse of a CSR: `(offsets, sources)` where node `v`'s list holds every
+/// `u` with an entry `u -> v`, ascending, duplicates kept.
+///
+/// A counting sort by target, filled in source order, so it is stable and the
+/// result does not depend on anything but the input.
+pub fn transpose(offsets: &[u32], targets: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let num_nodes = offsets.len() - 1;
+    let mut reverse_offsets = vec![0u32; num_nodes + 1];
+    for &target in targets {
+        reverse_offsets[target as usize + 1] += 1;
+    }
+    for node in 1..=num_nodes {
+        reverse_offsets[node] += reverse_offsets[node - 1];
+    }
+    let mut next = reverse_offsets[..num_nodes].to_vec();
+    let mut sources = vec![0u32; targets.len()];
+    for source in 0..num_nodes {
+        for &target in &targets[offsets[source] as usize..offsets[source + 1] as usize] {
+            let slot = &mut next[target as usize];
+            sources[*slot as usize] = source as u32;
+            *slot += 1;
+        }
+    }
+    (reverse_offsets, sources)
+}
+
+/// Bytes a graph of this size and shape takes on the device: the offsets and
+/// targets, doubled for [`GraphShape::Directed`], whose reverse CSR is
+/// uploaded too.
+pub fn required_bytes(num_nodes: u32, num_entries: u32, shape: GraphShape) -> usize {
+    let one_way = (num_nodes as usize + 1) * 4 + num_entries as usize * 4;
+    match shape {
+        GraphShape::Directed => 2 * one_way,
+        GraphShape::Symmetric => one_way,
+    }
 }
 
 /// Export a Grafeo `GraphStore` to CSR arrays for GPU transfer.
@@ -159,9 +221,14 @@ pub fn export_to_csr(
             .map_err(|e| CudaError::Export(e.to_string()))?;
         for (neighbor, _edge_id) in edges {
             if let Some(&j) = id_map.get(&neighbor) {
-                adj[i].push(j);
                 if symmetric {
-                    adj[j as usize].push(i as u32);
+                    // A symmetric graph holds no self-loops.
+                    if j as usize != i {
+                        adj[i].push(j);
+                        adj[j as usize].push(i as u32);
+                    }
+                } else {
+                    adj[i].push(j);
                 }
             }
         }
@@ -191,14 +258,21 @@ pub fn export_to_csr(
         targets,
         num_nodes: num_nodes as u32,
         num_edges: total_edges as u32,
+        shape: if symmetric {
+            GraphShape::Symmetric
+        } else {
+            GraphShape::Directed
+        },
     })
 }
 
 /// Build CSR arrays directly from edge pairs, bypassing GraphStore entirely.
 ///
 /// Input: raw `(u32, u32)` edge pairs (external IDs must already be 0-based contiguous).
-/// If `symmetric` is true, both directions are included and deduplicated.
-/// Adjacency lists are sorted for merge-based intersection.
+/// Parallel edges collapse into one entry and adjacency lists are sorted for
+/// merge-based intersection. If `symmetric` is true, both directions are
+/// included and self-loops are dropped ([`GraphShape::Symmetric`]); otherwise
+/// the result is [`GraphShape::Directed`] with self-loops kept.
 pub fn from_edge_pairs(edges: &[(u32, u32)], num_nodes: u32, symmetric: bool) -> CsrArrays {
     // Collect all edges (optionally symmetric)
     let capacity = if symmetric {
@@ -208,8 +282,10 @@ pub fn from_edge_pairs(edges: &[(u32, u32)], num_nodes: u32, symmetric: bool) ->
     };
     let mut all_edges: Vec<(u32, u32)> = Vec::with_capacity(capacity);
     for &(src, dst) in edges {
-        all_edges.push((src, dst));
-        if symmetric && src != dst {
+        if !symmetric {
+            all_edges.push((src, dst));
+        } else if src != dst {
+            all_edges.push((src, dst));
             all_edges.push((dst, src));
         }
     }
@@ -235,6 +311,11 @@ pub fn from_edge_pairs(edges: &[(u32, u32)], num_nodes: u32, symmetric: bool) ->
         targets,
         num_nodes,
         num_edges: all_edges.len() as u32,
+        shape: if symmetric {
+            GraphShape::Symmetric
+        } else {
+            GraphShape::Directed
+        },
     }
 }
 
@@ -346,5 +427,6 @@ pub fn from_edge_pairs_oriented(edges: &[(u32, u32)], num_nodes: u32) -> CsrArra
         targets,
         num_nodes,
         num_edges: oriented.len() as u32,
+        shape: GraphShape::Directed,
     }
 }

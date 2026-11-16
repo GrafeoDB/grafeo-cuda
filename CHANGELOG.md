@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.6.6] - Unreleased
+
+Accelerator release: grafeo-cuda becomes the GPU accelerator behind Grafeo 0.6.6's `pagerank`, `total_triangles` and `ktruss`, with graphs kept on the GPU between calls and results equal to Grafeo's CPU algorithms; its version now follows Grafeo's.
+
+### Added
+
+- **`transpose` and `required_bytes`**: the reverse of a CSR (stable, duplicates kept) and the device bytes a graph of a given shape takes.
+
+### Changed
+
+- **CSR arrays carry a graph shape**: `CsrArrays.shape` is `GraphShape::Directed` (sorted lists, parallel edges and self-loops kept) or `GraphShape::Symmetric` (strictly increasing lists, no self-loops), and `validate_csr` and `GpuGraph::from_csr_slices` take the shape. Symmetric graphs built by `from_edge_pairs` and `export_to_csr` no longer hold self-loops, matching Grafeo's undirected CPU algorithms.
+- **`CudaError` is `#[non_exhaustive]`**: it gains `DeadlineExceeded`, `WrongShape`, `UnknownHandle` and `DeviceOutOfMemory`; `OutOfMemory` now means the graph alone exceeds the GPU memory budget.
+
 ## [0.3.0] - Unreleased
 
 Toolchain release: grafeo-cuda follows grafeo 0.6.3 and needs Rust 1.100 or newer to build; stay on 0.2.0 for grafeo 0.6.2 or an older Rust. From the next release on, grafeo-cuda carries grafeo's version number and ships with it.

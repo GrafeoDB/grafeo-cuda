@@ -6,6 +6,7 @@ use grafeo_engine::GrafeoDB;
 use crate::csr_export::{CsrArrays, export_to_csr, validate_csr};
 use crate::device::GpuDevice;
 use crate::error::CudaError;
+use crate::shape::GraphShape;
 
 /// A graph stored in GPU memory as CSR arrays.
 ///
@@ -62,13 +63,14 @@ impl GpuGraph {
     /// Transfer pre-built CSR slices to GPU memory.
     ///
     /// Takes borrowed slices instead of owned vecs, copying the data.
-    /// The slices are checked with [`validate_csr`] first.
+    /// The slices are checked with [`validate_csr`] for `shape` first.
     pub fn from_csr_slices(
         offsets: &[u32],
         targets: &[u32],
+        shape: GraphShape,
         gpu_device: &GpuDevice,
     ) -> Result<Self, CudaError> {
-        validate_csr(offsets, targets)?;
+        validate_csr(offsets, targets, shape)?;
         let stream = Arc::clone(gpu_device.stream());
 
         let num_nodes = (offsets.len() - 1) as u32;

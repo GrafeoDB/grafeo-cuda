@@ -6,6 +6,7 @@ use pyo3::types::PyDict;
 use grafeo_cuda_algos::{bfs, k_truss, pagerank, triangle_counting};
 use grafeo_cuda_core::device::GpuDevice;
 use grafeo_cuda_core::gpu_graph::GpuGraph;
+use grafeo_cuda_core::shape::GraphShape;
 
 /// A CUDA GPU device.
 #[pyclass(name = "GpuDevice")]
@@ -53,8 +54,9 @@ impl PyGpuGraph {
     ///     device: A GpuDevice instance.
     #[staticmethod]
     fn from_csr(offsets: Vec<u32>, targets: Vec<u32>, device: &PyGpuDevice) -> PyResult<Self> {
-        let inner = GpuGraph::from_csr_slices(&offsets, &targets, &device.inner)
-            .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
+        let inner =
+            GpuGraph::from_csr_slices(&offsets, &targets, GraphShape::Symmetric, &device.inner)
+                .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self { inner })
     }
 

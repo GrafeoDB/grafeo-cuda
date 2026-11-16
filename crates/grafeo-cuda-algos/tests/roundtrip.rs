@@ -4,7 +4,9 @@
 //! `cargo test -p grafeo-cuda-algos -- --ignored` on a machine with a GPU.
 
 use grafeo_cuda_algos::{bfs, k_truss, pagerank, triangle_counting};
-use grafeo_cuda_core::{CudaError, GpuDevice, GpuGraph, from_edge_pairs, from_edge_pairs_oriented};
+use grafeo_cuda_core::{
+    CudaError, GpuDevice, GpuGraph, GraphShape, from_edge_pairs, from_edge_pairs_oriented,
+};
 
 /// Build a complete graph K4 (4 nodes, all pairs connected) as symmetric CSR.
 ///
@@ -45,7 +47,8 @@ fn device() -> GpuDevice {
 }
 
 fn create_gpu_graph(offsets: &[u32], targets: &[u32]) -> GpuGraph {
-    GpuGraph::from_csr_slices(offsets, targets, &device()).expect("Failed to transfer CSR to GPU")
+    GpuGraph::from_csr_slices(offsets, targets, GraphShape::Symmetric, &device())
+        .expect("Failed to transfer CSR to GPU")
 }
 
 #[test]
@@ -251,7 +254,7 @@ fn test_invalid_csr_is_rejected_before_transfer() {
         (&[0, 2, 2], &[1, 0]),
     ];
     for (offsets, targets) in cases {
-        let result = GpuGraph::from_csr_slices(offsets, targets, &device);
+        let result = GpuGraph::from_csr_slices(offsets, targets, GraphShape::Symmetric, &device);
         assert!(
             matches!(result, Err(CudaError::InvalidCsr(_))),
             "{offsets:?} / {targets:?} was accepted"

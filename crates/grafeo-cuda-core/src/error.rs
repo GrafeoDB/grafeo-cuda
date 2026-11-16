@@ -1,7 +1,10 @@
 use thiserror::Error;
 
+use crate::shape::GraphShape;
+
 /// Errors from GPU operations.
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum CudaError {
     /// No CUDA-capable device was found on this system.
     #[error("no CUDA device found")]
@@ -11,16 +14,40 @@ pub enum CudaError {
     #[error("CUDA driver error: {0}")]
     Driver(#[from] cudarc::driver::DriverError),
 
-    /// The graph is too large to fit in GPU memory.
+    /// The graph alone is larger than the GPU memory budget.
     #[error(
-        "graph too large for GPU memory: {required} bytes required, {available} bytes available"
+        "graph too large for the GPU memory budget: {required} bytes required, {available} bytes in the budget"
     )]
     OutOfMemory {
-        /// Bytes needed for the CSR arrays.
+        /// Bytes needed for the graph on the device.
         required: usize,
-        /// Bytes available on the device.
+        /// Bytes in the budget.
         available: usize,
     },
+
+    /// The driver refused an allocation: other programs hold the device memory.
+    #[error("the GPU has no free memory for {required} bytes (other programs hold it)")]
+    DeviceOutOfMemory {
+        /// Bytes the allocation needed.
+        required: usize,
+    },
+
+    /// The call's deadline passed before the algorithm finished.
+    #[error("deadline exceeded")]
+    DeadlineExceeded,
+
+    /// The algorithm needs a graph of another shape.
+    #[error("{algorithm} needs a {expected} graph")]
+    WrongShape {
+        /// The algorithm's name, as Grafeo names it.
+        algorithm: &'static str,
+        /// The shape it reads.
+        expected: GraphShape,
+    },
+
+    /// No graph is loaded under this handle (never loaded, dropped or evicted).
+    #[error("no GPU graph under handle {0}")]
+    UnknownHandle(u64),
 
     /// A kernel launch or execution failed.
     #[error("kernel error: {0}")]
@@ -30,7 +57,8 @@ pub enum CudaError {
     #[error("CSR export failed: {0}")]
     Export(String),
 
-    /// CSR arrays handed to the GPU are malformed (see [`crate::validate_csr`]).
+    /// CSR arrays handed to the GPU are malformed for their shape (see
+    /// [`crate::validate_csr`]).
     ///
     /// Rejected before any transfer, because the kernels index `offsets` and
     /// `targets` without bounds checks.

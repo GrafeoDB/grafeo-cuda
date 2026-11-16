@@ -286,7 +286,9 @@ fn check_bfs(name: &str, cpu_store: &Db, gpu: &GpuGraph, source: u32) {
 fn check_pagerank(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
     let ids = cpu_store.node_ids();
     let snap = cpu_store.snap();
-    let cpu = algorithms::pagerank(snap.store(), snap.view(), 0.85, 1000, 1e-12, true).unwrap();
+    // The GPU graph is the simple undirected (symmetric) one, as is the CPU's
+    // undirected PageRank: parallel edges once, self-loops ignored.
+    let cpu = algorithms::pagerank(snap.store(), snap.view(), 0.85, 1000, 1e-12, false).unwrap();
     let result = pagerank::pagerank(gpu, 0.85, 1000, 1e-7).unwrap();
     assert_eq!(result.ranks.len(), ids.len(), "{name}: rank count");
     for (i, id) in ids.iter().enumerate() {
