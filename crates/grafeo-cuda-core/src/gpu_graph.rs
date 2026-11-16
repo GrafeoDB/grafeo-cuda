@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
 use cudarc::driver::{CudaSlice, CudaStream};
+#[cfg(feature = "grafeo")]
 use grafeo_engine::GrafeoDB;
 
-use crate::csr_export::{CsrArrays, export_to_csr, validate_csr};
+#[cfg(feature = "grafeo")]
+use crate::csr_export::export_simple_undirected;
+use crate::csr_export::{CsrArrays, validate_csr};
 use crate::device::GpuDevice;
 use crate::error::CudaError;
 use crate::shape::GraphShape;
@@ -29,13 +32,14 @@ pub struct GpuGraph {
 impl GpuGraph {
     /// Transfer a Grafeo graph to GPU memory.
     ///
-    /// Exports the current graph state as symmetric CSR (undirected) and copies
-    /// the arrays to the GPU. This is the primary entry point for GPU acceleration.
+    /// Exports the current graph state as the simple undirected graph
+    /// ([`GraphShape::Symmetric`]) and copies the arrays to the GPU.
     ///
     /// Reads through [`GrafeoDB::snapshot`], so databases backed by an external
     /// store (`GrafeoDB::with_store`, `GrafeoDB::with_read_store`) work too.
     /// CSR index `i` is the node at position `i` of the store's `node_ids(view)`,
-    /// see [`export_to_csr`].
+    /// see [`export_simple_undirected`].
+    #[cfg(feature = "grafeo")]
     pub fn from_grafeo(db: &GrafeoDB, gpu_device: &GpuDevice) -> Result<Self, CudaError> {
         Self::from_csr_arrays(snapshot_csr(db)?, gpu_device)
     }
@@ -89,17 +93,17 @@ impl GpuGraph {
     }
 }
 
-/// Exports the active graph of `db` as symmetric CSR, pinned at the current
-/// committed epoch via [`GrafeoDB::snapshot`].
+/// Exports the active graph of `db` as the simple undirected graph, pinned at
+/// the current committed epoch via [`GrafeoDB::snapshot`].
+#[cfg(feature = "grafeo")]
 fn snapshot_csr(db: &GrafeoDB) -> Result<CsrArrays, CudaError> {
     let snapshot = db
         .snapshot()
         .map_err(|e| CudaError::Export(e.to_string()))?;
-    // symmetric for undirected algorithms
-    export_to_csr(snapshot.store(), snapshot.view(), true)
+    export_simple_undirected(snapshot.store(), snapshot.view())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "grafeo"))]
 mod tests {
     use std::sync::Arc;
 

@@ -9,10 +9,13 @@ Accelerator release: grafeo-cuda becomes the GPU accelerator behind Grafeo 0.6.6
 ### Added
 
 - **`transpose` and `required_bytes`**: the reverse of a CSR (stable, duplicates kept) and the device bytes a graph of a given shape takes.
+- **Exporters for each graph shape**: `export_directed_multigraph` (parallel edges and self-loops kept, as Grafeo's directed PageRank reads the graph) and `export_simple_undirected` (as its undirected algorithms read it) replace `export_to_csr`.
 
 ### Changed
 
 - **CSR arrays carry a graph shape**: `CsrArrays.shape` is `GraphShape::Directed` (sorted lists, parallel edges and self-loops kept) or `GraphShape::Symmetric` (strictly increasing lists, no self-loops), and `validate_csr` and `GpuGraph::from_csr_slices` take the shape. Symmetric graphs built by `from_edge_pairs` and `export_to_csr` no longer hold self-loops, matching Grafeo's undirected CPU algorithms.
+- **Grafeo crates are optional**: `grafeo-cuda-core` needs them only with its `grafeo` feature (the exporters and `GpuGraph::from_grafeo`); `grafeo-cuda-algos` turns it on by default for the benchmark harness and binaries, and builds without any Grafeo crate under `default-features = false`.
+- **`from_edge_pairs(.., false)` keeps parallel edges**: the directed result is the multigraph, the same shape as `export_directed_multigraph`.
 - **`CudaError` is `#[non_exhaustive]`**: it gains `DeadlineExceeded`, `WrongShape`, `UnknownHandle` and `DeviceOutOfMemory`; `OutOfMemory` now means the graph alone exceeds the GPU memory budget.
 
 ## [0.3.0] - Unreleased

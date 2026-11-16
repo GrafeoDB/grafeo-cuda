@@ -10,15 +10,25 @@ description = "GPU device management and CSR bridge for Grafeo."
 keywords = ["gpu", "cuda", "graph", "csr", "grafeo"]
 categories = ["database", "science", "algorithms"]
 
+[features]
+# Export CSR from a Grafeo store (`export_directed_multigraph`,
+# `export_simple_undirected`, `GpuGraph::from_grafeo`). The accelerator runtime
+# path does not need it: Grafeo's engine builds the CSR itself.
+grafeo = ["dep:grafeo-engine", "dep:grafeo-core", "dep:grafeo-common"]
+
 [dependencies]
-grafeo-engine.workspace = true
-grafeo-core.workspace = true
-grafeo-common.workspace = true
+grafeo-engine = { workspace = true, optional = true }
+grafeo-core = { workspace = true, optional = true }
+grafeo-common = { workspace = true, optional = true }
 cudarc.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+
+[[test]]
+name = "csr_export"
+required-features = ["grafeo"]
 
 [lints]
 workspace = true

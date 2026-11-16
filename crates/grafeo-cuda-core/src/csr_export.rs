@@ -1,6 +1,7 @@
+#[cfg(feature = "grafeo")]
 use grafeo_common::types::ReadView;
-use grafeo_core::graph::Direction;
-use grafeo_core::graph::GraphStore;
+#[cfg(feature = "grafeo")]
+use grafeo_core::graph::{Direction, GraphStore};
 
 use crate::error::CudaError;
 use crate::shape::GraphShape;
@@ -181,98 +182,120 @@ pub fn required_bytes(num_nodes: u32, num_entries: u32, shape: GraphShape) -> us
     }
 }
 
-/// Export a Grafeo `GraphStore` to CSR arrays for GPU transfer.
+/// Export a Grafeo `GraphStore` as a directed multigraph
+/// ([`GraphShape::Directed`]), the graph Grafeo's directed CPU algorithms read.
 ///
-/// Reads `store` at `view` (take both from a [`grafeo_engine::Snapshot`]):
+/// Reads `store` at `view` (take both from a `grafeo_engine::Snapshot`):
 /// `snapshot.store()` and `snapshot.view()`. Only live nodes take part: CSR
 /// index `i` is the node `store.node_ids(view)[i]`, so results indexed by CSR
-/// position map back to Grafeo nodes through that list. Edges that point at a
-/// deleted node are dropped.
+/// position map back to Grafeo nodes through that list. Every outgoing edge to
+/// a live node is one entry in its source's list: parallel edges stay separate
+/// entries and self-loops are kept. Lists are sorted ascending.
 ///
-/// Edges are read in the outgoing direction. If `symmetric` is false the CSR
-/// holds each edge `u -> v` once, in the list of `u`. If `symmetric` is true
-/// the graph is treated as undirected and each edge appears in the lists of
-/// both endpoints. Either way, parallel edges collapse into one entry and a
-/// self-loop appears once in its node's list.
-///
-/// Node and CSR entry counts must fit in `u32`.
-pub fn export_to_csr(
+/// A failed read is an error, never a smaller graph. Node and CSR entry counts
+/// must fit in `u32`.
+#[cfg(feature = "grafeo")]
+pub fn export_directed_multigraph(
     store: &dyn GraphStore,
     view: ReadView,
-    symmetric: bool,
+) -> Result<CsrArrays, CudaError> {
+    export_shaped(store, view, GraphShape::Directed)
+}
+
+/// Export a Grafeo `GraphStore` as a simple undirected graph
+/// ([`GraphShape::Symmetric`]), the graph Grafeo's undirected CPU algorithms
+/// read (undirected PageRank, triangle counting, k-truss).
+///
+/// CSR indices as in [`export_directed_multigraph`]. Each edge appears in the
+/// lists of both endpoints, parallel edges (in either direction) once, and
+/// self-loops are dropped. Lists are strictly increasing.
+#[cfg(feature = "grafeo")]
+pub fn export_simple_undirected(
+    store: &dyn GraphStore,
+    view: ReadView,
+) -> Result<CsrArrays, CudaError> {
+    export_shaped(store, view, GraphShape::Symmetric)
+}
+
+#[cfg(feature = "grafeo")]
+fn export_shaped(
+    store: &dyn GraphStore,
+    view: ReadView,
+    shape: GraphShape,
 ) -> Result<CsrArrays, CudaError> {
     let node_ids = store
         .node_ids(view)
         .map_err(|e| CudaError::Export(e.to_string()))?;
     let num_nodes = node_ids.len();
+    if u32::try_from(num_nodes).is_err() {
+        return Err(CudaError::Export(format!(
+            "{num_nodes} nodes do not fit u32 indices"
+        )));
+    }
 
-    // Build mapping from NodeId -> contiguous u32 index
     let mut id_map = std::collections::HashMap::with_capacity(num_nodes);
     for (idx, &node_id) in node_ids.iter().enumerate() {
         id_map.insert(node_id, idx as u32);
     }
 
-    // Collect adjacency lists per node (sorted)
-    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); num_nodes];
-
+    let mut adjacency: Vec<Vec<u32>> = vec![Vec::new(); num_nodes];
     for (i, &node_id) in node_ids.iter().enumerate() {
         let edges = store
             .edges(node_id, Direction::Outgoing, &[], view)
             .map_err(|e| CudaError::Export(e.to_string()))?;
         for (neighbor, _edge_id) in edges {
-            if let Some(&j) = id_map.get(&neighbor) {
-                if symmetric {
-                    // A symmetric graph holds no self-loops.
-                    if j as usize != i {
-                        adj[i].push(j);
-                        adj[j as usize].push(i as u32);
-                    }
-                } else {
-                    adj[i].push(j);
+            let Some(&j) = id_map.get(&neighbor) else {
+                continue;
+            };
+            match shape {
+                GraphShape::Directed => adjacency[i].push(j),
+                GraphShape::Symmetric if j as usize != i => {
+                    adjacency[i].push(j);
+                    adjacency[j as usize].push(i as u32);
                 }
+                GraphShape::Symmetric => {}
             }
         }
     }
 
-    // Sort and deduplicate each adjacency list
-    for list in &mut adj {
+    for list in &mut adjacency {
         list.sort_unstable();
-        list.dedup();
+        if shape == GraphShape::Symmetric {
+            list.dedup();
+        }
     }
 
-    // Build CSR offsets and targets
-    let total_edges: usize = adj.iter().map(Vec::len).sum();
+    let total: usize = adjacency.iter().map(Vec::len).sum();
+    if u32::try_from(total).is_err() {
+        return Err(CudaError::Export(format!(
+            "{total} CSR entries do not fit u32 indices"
+        )));
+    }
     let mut offsets = Vec::with_capacity(num_nodes + 1);
-    let mut targets = Vec::with_capacity(total_edges);
-
-    let mut offset = 0u32;
-    for list in &adj {
-        offsets.push(offset);
+    let mut targets = Vec::with_capacity(total);
+    offsets.push(0u32);
+    for list in &adjacency {
         targets.extend_from_slice(list);
-        offset += list.len() as u32;
+        offsets.push(targets.len() as u32);
     }
-    offsets.push(offset);
 
     Ok(CsrArrays {
         offsets,
         targets,
         num_nodes: num_nodes as u32,
-        num_edges: total_edges as u32,
-        shape: if symmetric {
-            GraphShape::Symmetric
-        } else {
-            GraphShape::Directed
-        },
+        num_edges: total as u32,
+        shape,
     })
 }
 
 /// Build CSR arrays directly from edge pairs, bypassing GraphStore entirely.
 ///
 /// Input: raw `(u32, u32)` edge pairs (external IDs must already be 0-based contiguous).
-/// Parallel edges collapse into one entry and adjacency lists are sorted for
-/// merge-based intersection. If `symmetric` is true, both directions are
-/// included and self-loops are dropped ([`GraphShape::Symmetric`]); otherwise
-/// the result is [`GraphShape::Directed`] with self-loops kept.
+/// Adjacency lists are sorted. If `symmetric` is true the result is the simple
+/// undirected graph ([`GraphShape::Symmetric`]: both directions, parallel edges
+/// once, no self-loops); otherwise it is the directed multigraph
+/// ([`GraphShape::Directed`]: every pair one entry, self-loops kept), the same
+/// shapes the `grafeo` feature's exporters produce from a store.
 pub fn from_edge_pairs(edges: &[(u32, u32)], num_nodes: u32, symmetric: bool) -> CsrArrays {
     // Collect all edges (optionally symmetric)
     let capacity = if symmetric {
@@ -292,7 +315,9 @@ pub fn from_edge_pairs(edges: &[(u32, u32)], num_nodes: u32, symmetric: bool) ->
 
     // Sort by source, then target (enables sorted adjacency lists)
     all_edges.sort_unstable();
-    all_edges.dedup();
+    if symmetric {
+        all_edges.dedup();
+    }
 
     // Build CSR via prefix scan
     let n = num_nodes as usize;

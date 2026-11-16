@@ -13,6 +13,7 @@
 #![allow(unsafe_code)]
 
 pub mod bfs;
+#[cfg(feature = "grafeo")]
 pub mod harness;
 pub mod k_truss;
 mod launch;

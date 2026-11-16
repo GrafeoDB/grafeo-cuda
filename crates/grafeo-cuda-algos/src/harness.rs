@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use grafeo_cuda_core::{GpuDevice, GpuGraph, export_to_csr};
+use grafeo_cuda_core::{GpuDevice, GpuGraph, export_simple_undirected};
 use grafeo_engine::GrafeoDB;
 use serde::Serialize;
 
@@ -65,7 +65,7 @@ pub fn load_and_transfer(dataset: &str, device: &GpuDevice) -> (GrafeoDB, GpuGra
 
     let transfer_start = Instant::now();
     let snapshot = db.snapshot().expect("snapshot");
-    let csr = export_to_csr(snapshot.store(), snapshot.view(), true).expect("CSR export");
+    let csr = export_simple_undirected(snapshot.store(), snapshot.view()).expect("CSR export");
     let gpu_graph =
         GpuGraph::from_csr_arrays(csr, device).expect("Failed to transfer graph to GPU");
     let transfer_time = transfer_start.elapsed().as_secs_f64();

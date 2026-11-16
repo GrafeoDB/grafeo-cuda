@@ -1,8 +1,9 @@
 //! Correctness tests: compare GPU algorithm results against Grafeo's CPU
 //! implementations (`grafeo_adapters::plugins::algorithms`) on the same graph.
 //!
-//! Graphs are built in Grafeo's `LpgStore`, exported with `export_to_csr`
-//! (symmetric), and CSR index `i` is mapped back to `store.node_ids()[i]`.
+//! Graphs are built in an in-memory Grafeo database, exported with
+//! `export_simple_undirected` or `export_directed_multigraph`, and CSR index `i`
+//! is mapped back to `store.node_ids()[i]`.
 //! Undirected edges are stored in both directions because Grafeo's CPU BFS and
 //! PageRank follow outgoing edges only.
 //!
@@ -79,13 +80,20 @@ impl Db {
 
     fn export(&self, symmetric: bool) -> CsrArrays {
         let snap = self.snap();
-        export_to_csr(snap.store(), snap.view(), symmetric).unwrap()
+        if symmetric {
+            export_simple_undirected(snap.store(), snap.view()).unwrap()
+        } else {
+            export_directed_multigraph(snap.store(), snap.view()).unwrap()
+        }
     }
 }
 use proptest::prelude::*;
 
 use grafeo_cuda_algos::{bfs, k_truss, pagerank, triangle_counting};
-use grafeo_cuda_core::{CsrArrays, GpuDevice, GpuGraph, export_to_csr, from_edge_pairs_oriented};
+use grafeo_cuda_core::{
+    CsrArrays, GpuDevice, GpuGraph, export_directed_multigraph, export_simple_undirected,
+    from_edge_pairs_oriented,
+};
 
 // ---- graph builders ----
 

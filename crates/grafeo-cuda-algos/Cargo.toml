@@ -10,35 +10,53 @@ description = "GPU-accelerated graph algorithms for Grafeo (triangle counting, B
 keywords = ["gpu", "cuda", "graph", "algorithms", "grafeo"]
 categories = ["database", "science", "algorithms"]
 
+[features]
+default = ["grafeo"]
+# The benchmark harness and binaries, which load datasets into a Grafeo
+# database. The algorithms themselves need no Grafeo crate.
+grafeo = [
+    "grafeo-cuda-core/grafeo",
+    "dep:grafeo-engine",
+    "dep:clap",
+    "dep:serde",
+    "dep:serde_json",
+]
+
 [[bin]]
 name = "gpu-triangles"
 path = "src/bin/gpu_triangles.rs"
+required-features = ["grafeo"]
 
 [[bin]]
 name = "gpu-pagerank"
 path = "src/bin/gpu_pagerank.rs"
+required-features = ["grafeo"]
 
 [[bin]]
 name = "gpu-bfs"
 path = "src/bin/gpu_bfs.rs"
+required-features = ["grafeo"]
 
 [[bin]]
 name = "gpu-ktruss"
 path = "src/bin/gpu_ktruss.rs"
+required-features = ["grafeo"]
 
 [dependencies]
 grafeo-cuda-core.workspace = true
-grafeo-engine.workspace = true
+grafeo-engine = { workspace = true, optional = true }
 cudarc.workspace = true
 thiserror.workspace = true
-clap.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+clap = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [build-dependencies]
 sha2.workspace = true
 
 [dev-dependencies]
+grafeo-cuda-core = { workspace = true, features = ["grafeo"] }
+grafeo-engine.workspace = true
 grafeo-adapters.workspace = true
 grafeo-common.workspace = true
 grafeo-core.workspace = true
