@@ -356,7 +356,8 @@ mod tests {
             assert_eq!(record.matches_cpu, Some(true), "{algorithm:?}");
             assert!(record.cpu_s.unwrap() > 0.0);
             assert!(record.build_s > 0.0 && record.upload_s > 0.0);
-            assert!(record.cold_s >= record.warm_s && record.warm_s > 0.0);
+            // No ordering between cold and warm: on K4 both take microseconds.
+            assert!(record.cold_s > 0.0 && record.warm_s > 0.0);
             assert_eq!(record.nodes, 4);
         }
         assert_eq!(accelerator.device_info().resident_graphs, 0);

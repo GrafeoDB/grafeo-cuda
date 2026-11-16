@@ -70,3 +70,17 @@ pub enum CudaError {
     #[error("invalid CSR: {0}")]
     InvalidCsr(String),
 }
+
+impl CudaError {
+    /// Whether the driver refused device memory (other programs hold it),
+    /// as [`CudaError::DeviceOutOfMemory`] or as a raw driver error.
+    pub fn is_device_out_of_memory(&self) -> bool {
+        match self {
+            Self::DeviceOutOfMemory { .. } => true,
+            Self::Driver(error) => {
+                error.0 == cudarc::driver::sys::CUresult::CUDA_ERROR_OUT_OF_MEMORY
+            }
+            _ => false,
+        }
+    }
+}

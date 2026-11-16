@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 ## [0.6.6] - Unreleased
 
-Accelerator release: grafeo-cuda becomes the GPU accelerator behind Grafeo 0.6.6's `pagerank`, `total_triangles` and `ktruss`, with graphs kept on the GPU between calls and results equal to Grafeo's CPU algorithms; its version now follows Grafeo's.
+Accelerator release: grafeo-cuda becomes the GPU accelerator behind Grafeo 0.6.6's `pagerank`, `total_triangles` and `ktruss`, with graphs kept on the GPU between calls and results equal to Grafeo's CPU algorithms; its version now follows Grafeo's. Rust code must be updated: `pagerank`, `triangle_count` and `k_truss` take a deadline, PageRank ranks are `f64`, CSR arrays and `GpuGraph::from_csr_slices` take a graph shape, `export_to_csr` is gone, and Grafeo crates need the `grafeo` feature. In Python, `GpuGraph.from_csr` without `directed=True` refuses self-loops and duplicate entries, and PageRank results change in the last digits (double precision, Grafeo's convergence rule).
 
 ### Added
 
@@ -14,19 +14,27 @@ Accelerator release: grafeo-cuda becomes the GPU accelerator behind Grafeo 0.6.6
 - **`grafeo-cuda-bench` measures cold and warm runs against Grafeo's CPU**: per dataset and algorithm it writes the CPU time, the cold GPU time (graph build, upload, first run), the warm GPU time and whether the results agree, with `--budget-gb` to stand for a smaller card. On a random graph of 1M edges on an RTX 4090, warm runs are 53x (directed PageRank) to 134x (undirected PageRank) faster than the CPU, cold runs 0.9x to 8x.
 - **Truss decomposition on the GPU**: `k_truss::truss_decomposition` gives every edge's truss number and the largest one, equal to Grafeo's CPU `ktruss_decomposition` (an edge in no triangle gets 2).
 - **`transpose` and `required_bytes`**: the reverse of a CSR (stable, duplicates kept) and the device bytes a graph of a given shape takes.
-- **Graphs stay on the GPU between calls**: `GraphRegistry` keeps uploaded graphs under `GraphHandle`s that are never reused, within a memory budget (by default half of the device's memory), and evicts the least recently used graph to make room; a graph alone over the budget is refused with `CudaError::OutOfMemory`.
+- **Graphs stay on the GPU between calls**: `GraphRegistry` keeps uploaded graphs under `GraphHandle`s that are never reused, within a memory budget (by default half of the device's memory) that also covers each run's working memory (`reserve_for_run`), and evicts the least recently used graph to make room. A graph that, with its working memory, exceeds the budget is refused with `CudaError::OutOfMemory`; a load or run that only other uploads stand in the way of waits for them, so whether a graph fits depends only on its size and the budget.
+- **A run queued behind another one keeps its deadline**: `GpuAccelerator::run` waits for the device at most until the call's deadline, then fails with `CudaError::DeadlineExceeded`.
 - **Directed GPU graphs carry their in-edges**: `GpuGraph.shape` and `GpuGraph.reverse` (a `ReverseCsr`, uploaded for directed graphs), and `GpuGraph::device_bytes`.
-- **Exporters for each graph shape**: `export_directed_multigraph` (parallel edges and self-loops kept, as Grafeo's directed PageRank reads the graph) and `export_simple_undirected` (as its undirected algorithms read it) replace `export_to_csr`.
+- **Exporters for each graph shape**: `export_directed_multigraph` (parallel edges and self-loops kept, as Grafeo's directed PageRank reads the graph) and `export_simple_undirected` (as its undirected algorithms read it).
 
 ### Changed
 
 - **PageRank matches Grafeo's CPU PageRank**: `pagerank` computes in `f64` (ranks are `Vec<f64>`, `damping` and `tolerance` are `f64`), stops when no rank changed by `tolerance` or more (was an L1 norm), and reads a directed graph as the directed multigraph (parallel edges counted, self-loops kept) and a symmetric graph as the simple undirected one. Ranks agree with the CPU's within `1e-12` on the test graphs.
 - **PageRank is bitwise repeatable and takes a deadline**: every reduction runs in a fixed order without floating point atomics, so a graph gives the same bits on every run; `pagerank` takes `deadline: Option<Instant>` and stops between iterations with `CudaError::DeadlineExceeded` once it passes.
 - **Triangle counting and k-truss check the graph shape and take a deadline**: `triangle_count(graph, deadline)` and `k_truss(graph, k, deadline)` refuse a directed graph with `CudaError::WrongShape`; `KTrussResult.edges` is sorted with `u < v`.
-- **CSR arrays carry a graph shape**: `CsrArrays.shape` is `GraphShape::Directed` (sorted lists, parallel edges and self-loops kept) or `GraphShape::Symmetric` (strictly increasing lists, no self-loops), and `validate_csr` and `GpuGraph::from_csr_slices` take the shape. Symmetric graphs built by `from_edge_pairs` and `export_to_csr` no longer hold self-loops, matching Grafeo's undirected CPU algorithms.
-- **Grafeo crates are optional**: `grafeo-cuda-core` needs them only with its `grafeo` feature (the exporters and `GpuGraph::from_grafeo`); `grafeo-cuda-algos` turns it on by default for the benchmark harness and binaries, and builds without any Grafeo crate under `default-features = false`.
+- **CSR arrays carry a graph shape**: `CsrArrays.shape` is `GraphShape::Directed` (sorted lists, parallel edges and self-loops kept) or `GraphShape::Symmetric` (strictly increasing lists, no self-loops), and `validate_csr` and `GpuGraph::from_csr_slices` take the shape. Symmetric graphs no longer hold self-loops, matching Grafeo's undirected CPU algorithms; Python's `GpuGraph.from_csr` builds a symmetric graph unless `directed=True`, so it now refuses self-loops and duplicate entries there.- **Grafeo crates are optional**: `grafeo-cuda-core` needs them only with its `grafeo` feature (the exporters and `GpuGraph::from_grafeo`); `grafeo-cuda-algos` turns it on by default for the benchmark harness and binaries, and builds without any Grafeo crate under `default-features = false`.
 - **`from_edge_pairs(.., false)` keeps parallel edges**: the directed result is the multigraph, the same shape as `export_directed_multigraph`.
-- **`CudaError` is `#[non_exhaustive]`**: it gains `DeadlineExceeded`, `WrongShape`, `UnknownHandle`, `Unsupported` and `DeviceOutOfMemory`; `OutOfMemory` now means the graph alone exceeds the GPU memory budget.
+- **`CudaError` is `#[non_exhaustive]`**: it gains `DeadlineExceeded`, `WrongShape`, `UnknownHandle`, `Unsupported` and `DeviceOutOfMemory`; `OutOfMemory` now means a graph (with a run's working memory) exceeds the GPU memory budget.
+
+### Removed
+
+- **`export_to_csr`**: use `export_directed_multigraph` for directed algorithms and `export_simple_undirected` for undirected ones (it was `export_to_csr(.., true)`, without the self-loops).
+
+### Fixed
+
+- **Freeing a GPU graph on another thread no longer breaks later calls**: a graph dropped on a thread where the device's context was not current (an upload thread, a Python finalizer) made cudarc record a failed free and return `CUDA_ERROR_INVALID_CONTEXT` from the next unrelated call; uploads and frees now make the context current first.
 
 ## [0.3.0] - Unreleased
 

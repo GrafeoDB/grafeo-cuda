@@ -1,11 +1,13 @@
 //! The accelerator: graphs kept on one GPU, and the algorithms run on them.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use grafeo_cuda_algos::{k_truss, pagerank, triangle_counting};
-use grafeo_cuda_core::{CsrArrays, CudaError, GpuDevice, GraphHandle, GraphRegistry, GraphShape};
+use grafeo_cuda_core::{
+    CsrArrays, CudaError, GpuDevice, GpuGraph, GraphHandle, GraphRegistry, GraphShape,
+};
 
 use crate::params::{AlgorithmOutput, AlgorithmParams, ParamValue, Support};
 
@@ -39,8 +41,11 @@ pub struct DeviceInfo {
 /// order). [`new`](Self::new) makes a private one, for diagnostics and tests.
 pub struct GpuAccelerator {
     registry: GraphRegistry,
-    /// Runs are serialized: they share the device's stream.
-    run_lock: Mutex<()>,
+    /// Runs are serialized, since they share the device's stream: whether a run
+    /// holds the device, and a signal when it hands it on. A queued run waits
+    /// at most until its own deadline.
+    busy: Mutex<bool>,
+    free: Condvar,
 }
 
 /// One accelerator per device ordinal per process.
@@ -52,7 +57,8 @@ impl GpuAccelerator {
     pub fn new(device: GpuDevice, budget_bytes: usize) -> Self {
         Self {
             registry: GraphRegistry::new(device, budget_bytes),
-            run_lock: Mutex::new(()),
+            busy: Mutex::new(false),
+            free: Condvar::new(),
         }
     }
 
@@ -147,15 +153,59 @@ impl GpuAccelerator {
             .get(handle)
             .ok_or(CudaError::UnknownHandle(handle.get()))?;
         let call = check(algorithm, graph.shape, false, params).map_err(CudaError::Unsupported)?;
-        let _serialized = self.run_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        match call {
+        let working = call.working_bytes(graph.num_nodes, graph.num_edges);
+        drop(graph);
+
+        // Wait for the device within the deadline, then reserve the run's
+        // working memory (evicting other graphs, never this one).
+        let _turn = self.turn(deadline)?;
+        let reservation = self.registry.reserve_for_run(handle, working)?;
+        Self::execute(reservation.graph(), &call, deadline).map_err(|error| {
+            // The driver refused memory during the run: other programs
+            // hold it. Reported as such, so the engine can fall back.
+            if error.is_device_out_of_memory() {
+                CudaError::DeviceOutOfMemory { required: working }
+            } else {
+                error
+            }
+        })
+    }
+
+    /// Waits for the device until `deadline`; the turn ends when the returned
+    /// guard is dropped.
+    fn turn(&self, deadline: Option<Instant>) -> Result<Turn<'_>, CudaError> {
+        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        while *busy {
+            busy = match deadline {
+                None => self.free.wait(busy).unwrap_or_else(PoisonError::into_inner),
+                Some(deadline) => {
+                    let left = deadline
+                        .checked_duration_since(Instant::now())
+                        .ok_or(CudaError::DeadlineExceeded)?;
+                    self.free
+                        .wait_timeout(busy, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+            };
+        }
+        *busy = true;
+        Ok(Turn { accelerator: self })
+    }
+
+    fn execute(
+        graph: &GpuGraph,
+        call: &Call,
+        deadline: Option<Instant>,
+    ) -> Result<AlgorithmOutput, CudaError> {
+        match *call {
             Call::PageRank {
                 damping,
                 max_iterations,
                 tolerance,
             } => {
                 let result =
-                    pagerank::pagerank(&graph, damping, max_iterations, tolerance, deadline)?;
+                    pagerank::pagerank(graph, damping, max_iterations, tolerance, deadline)?;
                 Ok(AlgorithmOutput::NodeValues {
                     values: result.ranks,
                     converged: result.converged,
@@ -163,19 +213,36 @@ impl GpuAccelerator {
                 })
             }
             Call::TotalTriangles => Ok(AlgorithmOutput::Count(
-                triangle_counting::triangle_count(&graph, deadline)?.total_triangles,
+                triangle_counting::triangle_count(graph, deadline)?.total_triangles,
             )),
             Call::KTruss { k: Some(k) } => Ok(AlgorithmOutput::Edges(
-                k_truss::k_truss(&graph, k, deadline)?.edges,
+                k_truss::k_truss(graph, k, deadline)?.edges,
             )),
             Call::KTruss { k: None } => {
-                let result = k_truss::truss_decomposition(&graph, deadline)?;
+                let result = k_truss::truss_decomposition(graph, deadline)?;
                 Ok(AlgorithmOutput::EdgeTruss {
                     edges: result.edges,
                     max_truss: result.max_truss,
                 })
             }
         }
+    }
+}
+
+/// The device belongs to one run at a time; dropping this hands it on.
+struct Turn<'a> {
+    accelerator: &'a GpuAccelerator,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut busy = self
+            .accelerator
+            .busy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *busy = false;
+        self.accelerator.free.notify_one();
     }
 }
 
@@ -190,6 +257,23 @@ enum Call {
     KTruss {
         k: Option<u32>,
     },
+}
+
+impl Call {
+    /// Device bytes the run allocates besides the graph, from what each driver
+    /// allocates (an upper bound, so a run within the budget does not run out).
+    fn working_bytes(&self, nodes: u32, entries: u32) -> usize {
+        let (n, m) = (nodes as usize, entries as usize);
+        match self {
+            // two f64 rank vectors, u32 out-degrees, f64 block partials, two
+            // f64 results
+            Call::PageRank { .. } => 20 * n + 8 * n.div_ceil(256) + 16,
+            // u32 forward counts, u32 prefix sums (n + 1), one u64 result
+            Call::TotalTriangles => 8 * n + 12,
+            // u32 support, u8 removed mask, u32 truss numbers, one u32 counter
+            Call::KTruss { .. } => 9 * m + 4,
+        }
+    }
 }
 
 /// Checks a call and converts its arguments, or says why it is declined.

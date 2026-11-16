@@ -147,3 +147,75 @@ fn malformed_graph_is_refused() {
 fn default_budget_is_half_of_total_memory() {
     assert_eq!(GraphRegistry::default_budget(16 << 30), 8 << 30);
 }
+
+/// A symmetric graph of about two million entries (big enough that uploads
+/// overlap when several threads load at once).
+fn big() -> CsrArrays {
+    let mut state = 7u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) % 100_000) as u32
+    };
+    let pairs: Vec<(u32, u32)> = (0..1_000_000).map(|_| (next(), next())).collect();
+    from_edge_pairs(&pairs, 100_000, true)
+}
+
+/// Regression (final review): a load that found another upload in flight
+/// evicted every resident graph and still failed with `OutOfMemory`, so the
+/// outcome depended on timing. Each graph here fits the budget alone, so every
+/// load must succeed, waiting for the uploads in flight when it has to.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn concurrent_loads_near_the_budget_all_succeed() {
+    let csr = big();
+    let bytes = required_bytes(csr.num_nodes, csr.num_edges, GraphShape::Symmetric);
+    let registry = GraphRegistry::new(device(), bytes * 3 / 2); // one fits, two do not
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| registry.load(csr.clone())))
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    for result in &results {
+        assert!(result.is_ok(), "{result:?}");
+    }
+    assert_eq!(registry.len(), 1);
+    assert_eq!(registry.resident_bytes(), bytes);
+}
+
+/// The working memory of a run counts against the budget: other graphs are
+/// evicted to make room, never the graph being run.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn run_reservation_evicts_others_and_keeps_the_graph() {
+    let bytes = k4_bytes();
+    let registry = GraphRegistry::new(device(), 3 * bytes);
+    let a = registry.load(k4()).unwrap();
+    let b = registry.load(k4()).unwrap();
+    let c = registry.load(k4()).unwrap();
+    registry.get(a).unwrap(); // b is now the least recently used
+    {
+        let reservation = registry.reserve_for_run(c, bytes).unwrap();
+        assert_eq!(reservation.graph().num_nodes, 4);
+        assert!(registry.get(b).is_none(), "b should make room");
+        assert!(registry.get(a).is_some() && registry.get(c).is_some());
+        assert_eq!(registry.resident_bytes(), 2 * bytes);
+    }
+    // Released: a new graph fits again without evicting.
+    registry.load(k4()).unwrap();
+    assert!(registry.get(a).is_some() && registry.get(c).is_some());
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn run_reservation_larger_than_budget_is_out_of_memory() {
+    let bytes = k4_bytes();
+    let registry = GraphRegistry::new(device(), 2 * bytes);
+    let a = registry.load(k4()).unwrap();
+    let err = registry.reserve_for_run(a, 2 * bytes).err().unwrap();
+    assert!(matches!(err, CudaError::OutOfMemory { .. }), "{err:?}");
+    assert!(registry.get(a).is_some());
+    assert!(registry.reserve_for_run(a, 0).is_ok());
+}

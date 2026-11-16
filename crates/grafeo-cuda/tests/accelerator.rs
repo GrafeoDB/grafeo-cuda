@@ -2,10 +2,75 @@
 //! and running algorithms on loaded graphs. `supports` needs no GPU.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use grafeo_cuda::{AlgorithmOutput, AlgorithmParams, GpuAccelerator, ParamValue, Support};
-use grafeo_cuda_core::{CsrArrays, CudaError, GpuDevice, GraphShape, from_edge_pairs};
+use grafeo_cuda_core::{
+    CsrArrays, CudaError, GpuDevice, GraphShape, from_edge_pairs, required_bytes,
+};
+
+/// Regression (final review): a run queued behind another one waited for it
+/// without looking at its own deadline, and failed only once it got its turn.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn queued_run_honours_its_deadline() {
+    let accelerator = GpuAccelerator::new(GpuDevice::new(0).unwrap(), 1 << 30);
+    let long = accelerator
+        .load_graph(random_directed(200_000, 2_000_000, 5))
+        .unwrap();
+    let small = accelerator.load_graph(k4()).unwrap();
+    let mut never_converges = pagerank_params();
+    never_converges.set("tolerance", ParamValue::Float(0.0));
+    never_converges.set("max_iterations", ParamValue::Int(1_000_000));
+    std::thread::scope(|scope| {
+        // Holds the device for two seconds.
+        let runner = scope.spawn(|| {
+            accelerator.run(
+                long,
+                "pagerank",
+                &never_converges,
+                Some(Duration::from_secs(2)),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let start = Instant::now();
+        let queued = accelerator.run(
+            small,
+            "total_triangles",
+            &AlgorithmParams::new(),
+            Some(Duration::from_millis(50)),
+        );
+        let waited = start.elapsed();
+        assert!(
+            matches!(queued, Err(CudaError::DeadlineExceeded)),
+            "{queued:?}"
+        );
+        assert!(waited < Duration::from_millis(500), "waited {waited:?}");
+        assert!(matches!(
+            runner.join().unwrap(),
+            Err(CudaError::DeadlineExceeded)
+        ));
+    });
+}
+
+/// Regression (final review): a run's working memory was not counted, so a
+/// graph that fit the budget could still fail its run with a driver
+/// out-of-memory error instead of a budget refusal the engine falls back on.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn ktruss_working_memory_counts_against_the_budget() {
+    let graph_bytes = required_bytes(4, 12, GraphShape::Symmetric);
+    // The graph fits; the graph plus its truss working memory does not.
+    let accelerator = GpuAccelerator::new(GpuDevice::new(0).unwrap(), graph_bytes + 16);
+    let handle = accelerator.load_graph(k4()).unwrap();
+    let error = accelerator
+        .run(handle, "ktruss", &AlgorithmParams::new(), None)
+        .unwrap_err();
+    assert!(matches!(error, CudaError::OutOfMemory { .. }), "{error:?}");
+    // The graph stays loaded and the reservation is released.
+    assert_eq!(accelerator.device_info().resident_graphs, 1);
+    assert_eq!(accelerator.device_info().resident_bytes, graph_bytes);
+}
 
 fn pagerank_params() -> AlgorithmParams {
     let mut params = AlgorithmParams::new();

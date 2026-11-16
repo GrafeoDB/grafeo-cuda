@@ -20,5 +20,5 @@ pub use csr_export::{export_directed_multigraph, export_simple_undirected};
 pub use device::{DeviceProperties, GpuDevice, driver_version};
 pub use error::CudaError;
 pub use gpu_graph::{GpuGraph, ReverseCsr};
-pub use registry::{GraphHandle, GraphRegistry};
+pub use registry::{GraphHandle, GraphRegistry, RunReservation};
 pub use shape::GraphShape;

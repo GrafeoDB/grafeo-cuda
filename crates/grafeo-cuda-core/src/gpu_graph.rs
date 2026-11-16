@@ -94,6 +94,9 @@ impl GpuGraph {
         gpu_device: &GpuDevice,
     ) -> Result<Self, CudaError> {
         let stream = Arc::clone(gpu_device.stream());
+        // Uploads may come from any thread (the registry uploads outside its
+        // lock, Python releases the GIL): make the device's context current.
+        stream.context().bind_to_thread()?;
         let num_nodes = (offsets.len() - 1) as u32;
         let num_edges = targets.len() as u32;
         let required = required_bytes(num_nodes, num_edges, shape);
@@ -120,6 +123,17 @@ impl GpuGraph {
             reverse,
             stream,
         })
+    }
+}
+
+/// A graph can be dropped on any thread (an eviction, a Python finalizer).
+/// cudarc frees each buffer without making its context current, and a free on
+/// a thread without it fails and is recorded on the context, to be returned by
+/// the next unrelated call. Binding first makes the frees succeed.
+impl Drop for GpuGraph {
+    fn drop(&mut self) {
+        let context = self.stream.context();
+        context.record_err(context.bind_to_thread());
     }
 }
 
