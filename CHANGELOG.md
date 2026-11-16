@@ -9,6 +9,8 @@ Accelerator release: grafeo-cuda becomes the GPU accelerator behind Grafeo 0.6.6
 ### Added
 
 - **`transpose` and `required_bytes`**: the reverse of a CSR (stable, duplicates kept) and the device bytes a graph of a given shape takes.
+- **Graphs stay on the GPU between calls**: `GraphRegistry` keeps uploaded graphs under `GraphHandle`s that are never reused, within a memory budget (by default half of the device's memory), and evicts the least recently used graph to make room; a graph alone over the budget is refused with `CudaError::OutOfMemory`.
+- **Directed GPU graphs carry their in-edges**: `GpuGraph.shape` and `GpuGraph.reverse` (a `ReverseCsr`, uploaded for directed graphs), and `GpuGraph::device_bytes`.
 - **Exporters for each graph shape**: `export_directed_multigraph` (parallel edges and self-loops kept, as Grafeo's directed PageRank reads the graph) and `export_simple_undirected` (as its undirected algorithms read it) replace `export_to_csr`.
 
 ### Changed

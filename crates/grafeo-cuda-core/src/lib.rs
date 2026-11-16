@@ -8,6 +8,7 @@ pub mod csr_export;
 pub mod device;
 pub mod error;
 pub mod gpu_graph;
+pub mod registry;
 pub mod shape;
 
 pub use csr_export::{
@@ -18,5 +19,6 @@ pub use csr_export::{
 pub use csr_export::{export_directed_multigraph, export_simple_undirected};
 pub use device::{DeviceProperties, GpuDevice};
 pub use error::CudaError;
-pub use gpu_graph::GpuGraph;
+pub use gpu_graph::{GpuGraph, ReverseCsr};
+pub use registry::{GraphHandle, GraphRegistry};
 pub use shape::GraphShape;
