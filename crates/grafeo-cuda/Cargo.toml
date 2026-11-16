@@ -1,0 +1,18 @@
+[package]
+name = "grafeo-cuda"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "GPU accelerator for Grafeo's whole-graph algorithms: graphs kept on the GPU, results equal to Grafeo's CPU algorithms."
+keywords = ["gpu", "cuda", "graph", "algorithms", "grafeo"]
+categories = ["database", "science", "algorithms"]
+
+[dependencies]
+grafeo-cuda-core.workspace = true
+grafeo-cuda-algos.workspace = true
+
+[lints]
+workspace = true

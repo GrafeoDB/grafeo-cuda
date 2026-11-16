@@ -8,6 +8,7 @@ Accelerator release: grafeo-cuda becomes the GPU accelerator behind Grafeo 0.6.6
 
 ### Added
 
+- **The `grafeo-cuda` crate and `GpuAccelerator`**: one accelerator per device per process (`GpuAccelerator::shared`), shared by every database, keeps graphs on the GPU and runs `pagerank`, `total_triangles` and `ktruss` on them by Grafeo's names and arguments (`GpuAccelerator::run`). `GpuAccelerator::supports` says, without a GPU, whether a call runs there and why not, and `device_info` reports the device, the budget and the graphs held.
 - **Truss decomposition on the GPU**: `k_truss::truss_decomposition` gives every edge's truss number and the largest one, equal to Grafeo's CPU `ktruss_decomposition` (an edge in no triangle gets 2).
 - **`transpose` and `required_bytes`**: the reverse of a CSR (stable, duplicates kept) and the device bytes a graph of a given shape takes.
 - **Graphs stay on the GPU between calls**: `GraphRegistry` keeps uploaded graphs under `GraphHandle`s that are never reused, within a memory budget (by default half of the device's memory), and evicts the least recently used graph to make room; a graph alone over the budget is refused with `CudaError::OutOfMemory`.
@@ -22,7 +23,7 @@ Accelerator release: grafeo-cuda becomes the GPU accelerator behind Grafeo 0.6.6
 - **CSR arrays carry a graph shape**: `CsrArrays.shape` is `GraphShape::Directed` (sorted lists, parallel edges and self-loops kept) or `GraphShape::Symmetric` (strictly increasing lists, no self-loops), and `validate_csr` and `GpuGraph::from_csr_slices` take the shape. Symmetric graphs built by `from_edge_pairs` and `export_to_csr` no longer hold self-loops, matching Grafeo's undirected CPU algorithms.
 - **Grafeo crates are optional**: `grafeo-cuda-core` needs them only with its `grafeo` feature (the exporters and `GpuGraph::from_grafeo`); `grafeo-cuda-algos` turns it on by default for the benchmark harness and binaries, and builds without any Grafeo crate under `default-features = false`.
 - **`from_edge_pairs(.., false)` keeps parallel edges**: the directed result is the multigraph, the same shape as `export_directed_multigraph`.
-- **`CudaError` is `#[non_exhaustive]`**: it gains `DeadlineExceeded`, `WrongShape`, `UnknownHandle` and `DeviceOutOfMemory`; `OutOfMemory` now means the graph alone exceeds the GPU memory budget.
+- **`CudaError` is `#[non_exhaustive]`**: it gains `DeadlineExceeded`, `WrongShape`, `UnknownHandle`, `Unsupported` and `DeviceOutOfMemory`; `OutOfMemory` now means the graph alone exceeds the GPU memory budget.
 
 ## [0.3.0] - Unreleased
 

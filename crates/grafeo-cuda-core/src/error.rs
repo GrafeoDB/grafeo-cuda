@@ -49,6 +49,11 @@ pub enum CudaError {
     #[error("no GPU graph under handle {0}")]
     UnknownHandle(u64),
 
+    /// The accelerator does not run this call (the reason says why); the caller
+    /// should have asked `supports` first and run it on the CPU.
+    #[error("not supported on the GPU: {0}")]
+    Unsupported(String),
+
     /// A kernel launch or execution failed.
     #[error("kernel error: {0}")]
     Kernel(String),

@@ -517,6 +517,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "grafeo-cuda"
+version = "0.2.0"
+dependencies = [
+ "grafeo-cuda-algos",
+ "grafeo-cuda-core",
+]
+
+[[package]]
 name = "grafeo-cuda-algos"
 version = "0.2.0"
 dependencies = [

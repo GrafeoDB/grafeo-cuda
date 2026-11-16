@@ -3,12 +3,14 @@ resolver = "2"
 members = [
     "crates/grafeo-cuda-core",
     "crates/grafeo-cuda-algos",
+    "crates/grafeo-cuda",
     "crates/bindings/python",
     "xtask",
 ]
 default-members = [
     "crates/grafeo-cuda-core",
     "crates/grafeo-cuda-algos",
+    "crates/grafeo-cuda",
 ]
 
 [workspace.package]
@@ -22,7 +24,7 @@ authors = ["S.T. Grond"]
 [workspace.dependencies]
 # Internal crates
 grafeo-cuda-core = { path = "crates/grafeo-cuda-core", version = "0.2.0" }
-grafeo-cuda-algos = { path = "crates/grafeo-cuda-algos", version = "0.2.0" }
+grafeo-cuda-algos = { path = "crates/grafeo-cuda-algos", version = "0.2.0", default-features = false }
 
 # Grafeo implementation crates, pinned exactly.
 #
