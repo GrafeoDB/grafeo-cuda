@@ -558,6 +558,7 @@ dependencies = [
 name = "grafeo-cuda-python"
 version = "0.2.0"
 dependencies = [
+ "grafeo-cuda",
  "grafeo-cuda-algos",
  "grafeo-cuda-core",
  "pyo3",

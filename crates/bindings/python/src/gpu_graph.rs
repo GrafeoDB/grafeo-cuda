@@ -52,12 +52,33 @@ impl PyGpuGraph {
     ///     offsets (list[int]): CSR row pointer array.
     ///     targets (list[int]): CSR column index array.
     ///     device: A GpuDevice instance.
+    ///     directed (bool): False (default) for a simple undirected graph
+    ///         (each edge in both lists, strictly increasing lists, no
+    ///         self-loops); True for a directed multigraph (sorted lists,
+    ///         parallel edges and self-loops allowed). PageRank reads either;
+    ///         triangle counting and k-truss need an undirected graph.
     #[staticmethod]
-    fn from_csr(offsets: Vec<u32>, targets: Vec<u32>, device: &PyGpuDevice) -> PyResult<Self> {
-        let inner =
-            GpuGraph::from_csr_slices(&offsets, &targets, GraphShape::Symmetric, &device.inner)
-                .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
+    #[pyo3(signature = (offsets, targets, device, directed=false))]
+    fn from_csr(
+        offsets: Vec<u32>,
+        targets: Vec<u32>,
+        device: &PyGpuDevice,
+        directed: bool,
+    ) -> PyResult<Self> {
+        let shape = if directed {
+            GraphShape::Directed
+        } else {
+            GraphShape::Symmetric
+        };
+        let inner = GpuGraph::from_csr_slices(&offsets, &targets, shape, &device.inner)
+            .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self { inner })
+    }
+
+    /// Whether the graph is a directed multigraph (False: simple undirected).
+    #[getter]
+    fn directed(&self) -> bool {
+        self.inner.shape == GraphShape::Directed
     }
 
     /// Number of nodes.
@@ -151,6 +172,22 @@ impl PyGpuGraph {
         dict.set_item("edges", result.edges)?;
         dict.set_item("k", result.k)?;
         dict.set_item("iterations", result.iterations)?;
+        dict.set_item("time_seconds", result.time_seconds)?;
+        Ok(dict)
+    }
+
+    /// The truss number of every edge (as Grafeo's CPU `ktruss()` gives it).
+    ///
+    /// Returns:
+    ///     dict with keys 'edges' (list[tuple[int,int,int]], each (u, v, truss)
+    ///     with u < v), 'max_truss' (int) and 'time_seconds' (float).
+    fn truss_decomposition<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let result = k_truss::truss_decomposition(&self.inner, None)
+            .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
+
+        let dict = PyDict::new(py);
+        dict.set_item("edges", result.edges)?;
+        dict.set_item("max_truss", result.max_truss)?;
         dict.set_item("time_seconds", result.time_seconds)?;
         Ok(dict)
     }

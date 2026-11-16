@@ -17,7 +17,7 @@ pub use csr_export::{
 };
 #[cfg(feature = "grafeo")]
 pub use csr_export::{export_directed_multigraph, export_simple_undirected};
-pub use device::{DeviceProperties, GpuDevice};
+pub use device::{DeviceProperties, GpuDevice, driver_version};
 pub use error::CudaError;
 pub use gpu_graph::{GpuGraph, ReverseCsr};
 pub use registry::{GraphHandle, GraphRegistry};

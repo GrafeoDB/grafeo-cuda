@@ -29,4 +29,6 @@ Repository = "https://github.com/GrafeoDB/grafeo-cuda"
 Documentation = "https://github.com/GrafeoDB/grafeo-cuda#readme"
 
 [tool.maturin]
-module-name = "grafeo_cuda"
+# Mixed layout: the `grafeo_cuda` package (python/) wraps the native module.
+python-source = "python"
+module-name = "grafeo_cuda._native"

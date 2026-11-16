@@ -25,6 +25,7 @@ authors = ["S.T. Grond"]
 # Internal crates
 grafeo-cuda-core = { path = "crates/grafeo-cuda-core", version = "0.2.0" }
 grafeo-cuda-algos = { path = "crates/grafeo-cuda-algos", version = "0.2.0", default-features = false }
+grafeo-cuda = { path = "crates/grafeo-cuda", version = "0.2.0" }
 
 # Grafeo implementation crates, pinned exactly.
 #
