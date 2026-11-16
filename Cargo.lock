@@ -543,6 +543,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "grafeo-cuda-bench"
+version = "0.2.0"
+dependencies = [
+ "clap",
+ "grafeo-adapters",
+ "grafeo-common",
+ "grafeo-cuda",
+ "grafeo-cuda-core",
+ "grafeo-engine",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "grafeo-cuda-core"
 version = "0.2.0"
 dependencies = [

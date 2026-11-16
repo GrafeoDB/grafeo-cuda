@@ -138,7 +138,31 @@ cargo run --release --bin gpu-bfs -- --dataset graph.tsv --save
 cargo run --release --bin gpu-ktruss -- --dataset graph.tsv --k 4 --save
 ```
 
+### Accelerator benchmark
+
+`grafeo-cuda-bench` loads each dataset into an in-memory Grafeo database and
+compares the accelerator with Grafeo's CPU algorithms (directed and undirected
+PageRank, total triangles, truss decomposition):
+
+```bash
+cargo run --release -p grafeo-cuda-bench -- --dataset graph.tsv --budget-gb 16 --runs 3
+```
+
+- **cold** is what a first call costs: building the graph from the snapshot,
+  uploading it, and the first run.
+- **warm** is the best later run on the graph already on the GPU, which is
+  what repeated calls on unchanged data cost.
+
+Each result (CPU time, cold and warm GPU time, speedups, and whether the GPU
+result equals the CPU's) goes to `results/raw/accel_<algorithm>_<dataset>.json`.
+`--budget-gb 16` caps the GPU memory budget to stand for a 16 GB card on a
+larger one; `--cpu-runs 0` skips the CPU for graphs where it would take too long.
+
 ### Usage (Python)
+
+```bash
+python -m grafeo_cuda   # says whether GPU acceleration works here, and why not
+```
 
 ```python
 from grafeo_cuda import GpuDevice, GpuGraph
@@ -155,9 +179,11 @@ print(f"GPU time: {result['time_seconds']:.4f}s")
 
 | Crate | Purpose |
 | ----- | ------- |
-| `grafeo-cuda-core` | GPU device management, CSR export, memory transfer |
+| `grafeo-cuda-core` | GPU device management, graph shapes, CSR export, the graph registry |
 | `grafeo-cuda-algos` | Algorithm implementations, CUDA kernels with their PTX, benchmark binaries |
+| `grafeo-cuda` | `GpuAccelerator`: graphs kept on the GPU, algorithms by Grafeo's names |
 | `grafeo-cuda-python` | Python bindings via PyO3 (published to PyPI) |
+| `grafeo-cuda-bench` | Accelerator benchmark against Grafeo's CPU (not published) |
 | `xtask` | Repository tasks: `cargo xtask check-ptx`, `cargo xtask regenerate-ptx` (not published) |
 
 ## Algorithms

@@ -5,6 +5,7 @@ members = [
     "crates/grafeo-cuda-algos",
     "crates/grafeo-cuda",
     "crates/bindings/python",
+    "bench",
     "xtask",
 ]
 default-members = [
