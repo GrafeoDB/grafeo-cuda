@@ -15,6 +15,8 @@ Accelerator release: grafeo-cuda becomes the GPU accelerator behind Grafeo 0.6.6
 
 ### Changed
 
+- **PageRank matches Grafeo's CPU PageRank**: `pagerank` computes in `f64` (ranks are `Vec<f64>`, `damping` and `tolerance` are `f64`), stops when no rank changed by `tolerance` or more (was an L1 norm), and reads a directed graph as the directed multigraph (parallel edges counted, self-loops kept) and a symmetric graph as the simple undirected one. Ranks agree with the CPU's within `1e-12` on the test graphs.
+- **PageRank is bitwise repeatable and takes a deadline**: every reduction runs in a fixed order without floating point atomics, so a graph gives the same bits on every run; `pagerank` takes `deadline: Option<Instant>` and stops between iterations with `CudaError::DeadlineExceeded` once it passes.
 - **CSR arrays carry a graph shape**: `CsrArrays.shape` is `GraphShape::Directed` (sorted lists, parallel edges and self-loops kept) or `GraphShape::Symmetric` (strictly increasing lists, no self-loops), and `validate_csr` and `GpuGraph::from_csr_slices` take the shape. Symmetric graphs built by `from_edge_pairs` and `export_to_csr` no longer hold self-loops, matching Grafeo's undirected CPU algorithms.
 - **Grafeo crates are optional**: `grafeo-cuda-core` needs them only with its `grafeo` feature (the exporters and `GpuGraph::from_grafeo`); `grafeo-cuda-algos` turns it on by default for the benchmark harness and binaries, and builds without any Grafeo crate under `default-features = false`.
 - **`from_edge_pairs(.., false)` keeps parallel edges**: the directed result is the multigraph, the same shape as `export_directed_multigraph`.

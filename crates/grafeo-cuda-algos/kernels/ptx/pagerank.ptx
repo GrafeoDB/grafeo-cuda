@@ -11,7 +11,10 @@
 .address_size 64
 
 	// .globl	compute_out_degrees_kernel
-.extern .shared .align 16 .b8 sdata[];
+// _ZZ32pagerank_dangling_partial_kernelE6shared has been demoted
+// _ZZ28pagerank_diff_partial_kernelE6shared has been demoted
+// _ZZ17reduce_sum_kernelE6shared has been demoted
+// _ZZ17reduce_max_kernelE6shared has been demoted
 
 .visible .entry compute_out_degrees_kernel(
 	.param .u64 compute_out_degrees_kernel_param_0,
@@ -51,348 +54,699 @@ $L__BB0_2:
 	ret;
 
 }
-	// .globl	pagerank_dangling_sum_kernel
-.visible .entry pagerank_dangling_sum_kernel(
-	.param .u64 pagerank_dangling_sum_kernel_param_0,
-	.param .u64 pagerank_dangling_sum_kernel_param_1,
-	.param .u32 pagerank_dangling_sum_kernel_param_2,
-	.param .u64 pagerank_dangling_sum_kernel_param_3
+	// .globl	pagerank_dangling_partial_kernel
+.visible .entry pagerank_dangling_partial_kernel(
+	.param .u64 pagerank_dangling_partial_kernel_param_0,
+	.param .u64 pagerank_dangling_partial_kernel_param_1,
+	.param .u32 pagerank_dangling_partial_kernel_param_2,
+	.param .u64 pagerank_dangling_partial_kernel_param_3
 )
 {
-	.reg .pred 	%p<8>;
-	.reg .f32 	%f<12>;
-	.reg .b32 	%r<16>;
-	.reg .b64 	%rd<12>;
+	.reg .pred 	%p<12>;
+	.reg .b32 	%r<10>;
+	.reg .f64 	%fd<32>;
+	.reg .b64 	%rd<14>;
+	// demoted variable
+	.shared .align 8 .b8 _ZZ32pagerank_dangling_partial_kernelE6shared[2048];
 
-
-	ld.param.u64 	%rd2, [pagerank_dangling_sum_kernel_param_0];
-	ld.param.u64 	%rd3, [pagerank_dangling_sum_kernel_param_1];
-	ld.param.u32 	%r8, [pagerank_dangling_sum_kernel_param_2];
-	ld.param.u64 	%rd4, [pagerank_dangling_sum_kernel_param_3];
-	mov.u32 	%r1, %ntid.x;
-	mov.u32 	%r9, %ctaid.x;
+	ld.param.u64 	%rd2, [pagerank_dangling_partial_kernel_param_0];
+	ld.param.u64 	%rd3, [pagerank_dangling_partial_kernel_param_1];
+	ld.param.u32 	%r5, [pagerank_dangling_partial_kernel_param_2];
+	ld.param.u64 	%rd4, [pagerank_dangling_partial_kernel_param_3];
+	mov.u32 	%r1, %ctaid.x;
+	shl.b32 	%r6, %r1, 8;
 	mov.u32 	%r2, %tid.x;
-	mad.lo.s32 	%r3, %r9, %r1, %r2;
-	setp.ge.u32 	%p1, %r3, %r8;
-	mov.f32 	%f11, 0f00000000;
+	add.s32 	%r3, %r6, %r2;
+	setp.ge.u32 	%p1, %r3, %r5;
+	mov.f64 	%fd31, 0d0000000000000000;
 	@%p1 bra 	$L__BB1_3;
 
 	cvta.to.global.u64 	%rd5, %rd3;
 	cvt.u64.u32 	%rd1, %r3;
 	mul.wide.u32 	%rd6, %r3, 4;
 	add.s64 	%rd7, %rd5, %rd6;
-	ld.global.nc.u32 	%r10, [%rd7];
-	setp.ne.s32 	%p2, %r10, 0;
+	ld.global.nc.u32 	%r7, [%rd7];
+	setp.ne.s32 	%p2, %r7, 0;
 	@%p2 bra 	$L__BB1_3;
 
 	cvta.to.global.u64 	%rd8, %rd2;
-	shl.b64 	%rd9, %rd1, 2;
+	shl.b64 	%rd9, %rd1, 3;
 	add.s64 	%rd10, %rd8, %rd9;
-	ld.global.nc.f32 	%f11, [%rd10];
+	ld.global.nc.f64 	%fd31, [%rd10];
 
 $L__BB1_3:
-	shl.b32 	%r11, %r2, 2;
-	mov.u32 	%r12, sdata;
-	add.s32 	%r4, %r12, %r11;
-	st.shared.f32 	[%r4], %f11;
+	shl.b32 	%r8, %r2, 3;
+	mov.u32 	%r9, _ZZ32pagerank_dangling_partial_kernelE6shared;
+	add.s32 	%r4, %r9, %r8;
+	st.shared.f64 	[%r4], %fd31;
 	bar.sync 	0;
-	shr.u32 	%r15, %r1, 1;
-	setp.eq.s32 	%p3, %r15, 0;
-	@%p3 bra 	$L__BB1_7;
+	setp.gt.u32 	%p3, %r2, 127;
+	@%p3 bra 	$L__BB1_5;
 
-$L__BB1_4:
-	setp.ge.u32 	%p4, %r2, %r15;
-	@%p4 bra 	$L__BB1_6;
+	ld.shared.f64 	%fd5, [%r4];
+	ld.shared.f64 	%fd6, [%r4+1024];
+	add.rn.f64 	%fd7, %fd5, %fd6;
+	st.shared.f64 	[%r4], %fd7;
 
-	shl.b32 	%r13, %r15, 2;
-	add.s32 	%r14, %r4, %r13;
-	ld.shared.f32 	%f6, [%r4];
-	ld.shared.f32 	%f7, [%r14];
-	add.f32 	%f8, %f7, %f6;
-	st.shared.f32 	[%r4], %f8;
-
-$L__BB1_6:
+$L__BB1_5:
 	bar.sync 	0;
-	shr.u32 	%r15, %r15, 1;
-	setp.ne.s32 	%p5, %r15, 0;
-	@%p5 bra 	$L__BB1_4;
+	setp.gt.u32 	%p4, %r2, 63;
+	@%p4 bra 	$L__BB1_7;
+
+	ld.shared.f64 	%fd8, [%r4];
+	ld.shared.f64 	%fd9, [%r4+512];
+	add.rn.f64 	%fd10, %fd8, %fd9;
+	st.shared.f64 	[%r4], %fd10;
 
 $L__BB1_7:
-	setp.ne.s32 	%p6, %r2, 0;
-	@%p6 bra 	$L__BB1_10;
+	bar.sync 	0;
+	setp.gt.u32 	%p5, %r2, 31;
+	@%p5 bra 	$L__BB1_9;
 
-	ld.shared.f32 	%f3, [sdata];
-	setp.eq.f32 	%p7, %f3, 0f00000000;
-	@%p7 bra 	$L__BB1_10;
+	ld.shared.f64 	%fd11, [%r4];
+	ld.shared.f64 	%fd12, [%r4+256];
+	add.rn.f64 	%fd13, %fd11, %fd12;
+	st.shared.f64 	[%r4], %fd13;
 
+$L__BB1_9:
+	bar.sync 	0;
+	setp.gt.u32 	%p6, %r2, 15;
+	@%p6 bra 	$L__BB1_11;
+
+	ld.shared.f64 	%fd14, [%r4];
+	ld.shared.f64 	%fd15, [%r4+128];
+	add.rn.f64 	%fd16, %fd14, %fd15;
+	st.shared.f64 	[%r4], %fd16;
+
+$L__BB1_11:
+	bar.sync 	0;
+	setp.gt.u32 	%p7, %r2, 7;
+	@%p7 bra 	$L__BB1_13;
+
+	ld.shared.f64 	%fd17, [%r4];
+	ld.shared.f64 	%fd18, [%r4+64];
+	add.rn.f64 	%fd19, %fd17, %fd18;
+	st.shared.f64 	[%r4], %fd19;
+
+$L__BB1_13:
+	bar.sync 	0;
+	setp.gt.u32 	%p8, %r2, 3;
+	@%p8 bra 	$L__BB1_15;
+
+	ld.shared.f64 	%fd20, [%r4];
+	ld.shared.f64 	%fd21, [%r4+32];
+	add.rn.f64 	%fd22, %fd20, %fd21;
+	st.shared.f64 	[%r4], %fd22;
+
+$L__BB1_15:
+	bar.sync 	0;
+	setp.gt.u32 	%p9, %r2, 1;
+	@%p9 bra 	$L__BB1_17;
+
+	ld.shared.f64 	%fd23, [%r4];
+	ld.shared.f64 	%fd24, [%r4+16];
+	add.rn.f64 	%fd25, %fd23, %fd24;
+	st.shared.f64 	[%r4], %fd25;
+
+$L__BB1_17:
+	bar.sync 	0;
+	setp.ne.s32 	%p10, %r2, 0;
+	@%p10 bra 	$L__BB1_19;
+
+	ld.shared.f64 	%fd26, [%r4];
+	ld.shared.f64 	%fd27, [_ZZ32pagerank_dangling_partial_kernelE6shared+8];
+	add.rn.f64 	%fd28, %fd26, %fd27;
+	st.shared.f64 	[%r4], %fd28;
+
+$L__BB1_19:
+	bar.sync 	0;
+	@%p10 bra 	$L__BB1_21;
+
+	ld.shared.f64 	%fd29, [_ZZ32pagerank_dangling_partial_kernelE6shared];
 	cvta.to.global.u64 	%rd11, %rd4;
-	atom.global.add.f32 	%f9, [%rd11], %f3;
+	mul.wide.u32 	%rd12, %r1, 8;
+	add.s64 	%rd13, %rd11, %rd12;
+	st.global.f64 	[%rd13], %fd29;
 
-$L__BB1_10:
+$L__BB1_21:
 	ret;
 
 }
-	// .globl	pagerank_iteration_kernel
-.visible .entry pagerank_iteration_kernel(
-	.param .u64 pagerank_iteration_kernel_param_0,
-	.param .u64 pagerank_iteration_kernel_param_1,
-	.param .u64 pagerank_iteration_kernel_param_2,
-	.param .u64 pagerank_iteration_kernel_param_3,
-	.param .u64 pagerank_iteration_kernel_param_4,
-	.param .u64 pagerank_iteration_kernel_param_5,
-	.param .u32 pagerank_iteration_kernel_param_6,
-	.param .f32 pagerank_iteration_kernel_param_7
+	// .globl	pagerank_diff_partial_kernel
+.visible .entry pagerank_diff_partial_kernel(
+	.param .u64 pagerank_diff_partial_kernel_param_0,
+	.param .u64 pagerank_diff_partial_kernel_param_1,
+	.param .u32 pagerank_diff_partial_kernel_param_2,
+	.param .u64 pagerank_diff_partial_kernel_param_3
 )
 {
-	.reg .pred 	%p<12>;
-	.reg .f32 	%f<54>;
-	.reg .b32 	%r<37>;
-	.reg .b64 	%rd<55>;
+	.reg .pred 	%p<11>;
+	.reg .b32 	%r<9>;
+	.reg .f64 	%fd<33>;
+	.reg .b64 	%rd<12>;
+	// demoted variable
+	.shared .align 8 .b8 _ZZ28pagerank_diff_partial_kernelE6shared[2048];
 
-
-	ld.param.u64 	%rd10, [pagerank_iteration_kernel_param_0];
-	ld.param.u64 	%rd13, [pagerank_iteration_kernel_param_1];
-	ld.param.u64 	%rd14, [pagerank_iteration_kernel_param_2];
-	ld.param.u64 	%rd11, [pagerank_iteration_kernel_param_3];
-	ld.param.u64 	%rd15, [pagerank_iteration_kernel_param_4];
-	ld.param.u64 	%rd12, [pagerank_iteration_kernel_param_5];
-	ld.param.u32 	%r17, [pagerank_iteration_kernel_param_6];
-	ld.param.f32 	%f16, [pagerank_iteration_kernel_param_7];
-	cvta.to.global.u64 	%rd1, %rd14;
-	cvta.to.global.u64 	%rd2, %rd15;
-	cvta.to.global.u64 	%rd3, %rd13;
-	mov.u32 	%r18, %ntid.x;
-	mov.u32 	%r19, %ctaid.x;
-	mov.u32 	%r20, %tid.x;
-	mad.lo.s32 	%r1, %r19, %r18, %r20;
-	setp.ge.u32 	%p1, %r1, %r17;
-	@%p1 bra 	$L__BB2_18;
-
-	cvta.to.global.u64 	%rd16, %rd10;
-	cvt.u64.u32 	%rd4, %r1;
-	mul.wide.u32 	%rd17, %r1, 4;
-	add.s64 	%rd18, %rd16, %rd17;
-	add.s32 	%r21, %r1, 1;
-	mul.wide.u32 	%rd19, %r21, 4;
-	add.s64 	%rd20, %rd16, %rd19;
-	ld.global.nc.u32 	%r2, [%rd20];
-	ld.global.nc.u32 	%r3, [%rd18];
-	setp.le.u32 	%p2, %r2, %r3;
-	mov.f32 	%f49, 0f00000000;
-	@%p2 bra 	$L__BB2_17;
-
-	sub.s32 	%r22, %r2, %r3;
-	and.b32  	%r34, %r22, 3;
-	setp.eq.s32 	%p3, %r34, 0;
-	mov.f32 	%f49, 0f00000000;
-	mov.u32 	%r35, %r3;
-	@%p3 bra 	$L__BB2_7;
-
-	mov.f32 	%f49, 0f00000000;
-	mov.u32 	%r35, %r3;
-
-$L__BB2_4:
-	.pragma "nounroll";
-	mul.wide.u32 	%rd21, %r35, 4;
-	add.s64 	%rd22, %rd3, %rd21;
-	ld.global.nc.u32 	%r23, [%rd22];
-	cvt.u64.u32 	%rd5, %r23;
-	mul.wide.u32 	%rd23, %r23, 4;
-	add.s64 	%rd24, %rd2, %rd23;
-	ld.global.nc.u32 	%r7, [%rd24];
-	setp.eq.s32 	%p4, %r7, 0;
-	@%p4 bra 	$L__BB2_6;
-
-	shl.b64 	%rd25, %rd5, 2;
-	add.s64 	%rd26, %rd1, %rd25;
-	cvt.rn.f32.u32 	%f21, %r7;
-	ld.global.nc.f32 	%f22, [%rd26];
-	div.rn.f32 	%f23, %f22, %f21;
-	add.f32 	%f49, %f49, %f23;
-
-$L__BB2_6:
-	add.s32 	%r35, %r35, 1;
-	add.s32 	%r34, %r34, -1;
-	setp.ne.s32 	%p5, %r34, 0;
-	@%p5 bra 	$L__BB2_4;
-
-$L__BB2_7:
-	not.b32 	%r24, %r3;
-	add.s32 	%r25, %r2, %r24;
-	setp.lt.u32 	%p6, %r25, 3;
-	@%p6 bra 	$L__BB2_17;
-
-$L__BB2_8:
-	mul.wide.u32 	%rd27, %r35, 4;
-	add.s64 	%rd28, %rd3, %rd27;
-	ld.global.nc.u32 	%r26, [%rd28];
-	cvt.u64.u32 	%rd6, %r26;
-	mul.wide.u32 	%rd29, %r26, 4;
-	add.s64 	%rd30, %rd2, %rd29;
-	ld.global.nc.u32 	%r12, [%rd30];
-	setp.eq.s32 	%p7, %r12, 0;
-	@%p7 bra 	$L__BB2_10;
-
-	shl.b64 	%rd31, %rd6, 2;
-	add.s64 	%rd32, %rd1, %rd31;
-	cvt.rn.f32.u32 	%f24, %r12;
-	ld.global.nc.f32 	%f25, [%rd32];
-	div.rn.f32 	%f26, %f25, %f24;
-	add.f32 	%f49, %f49, %f26;
-
-$L__BB2_10:
-	add.s32 	%r27, %r35, 1;
-	mul.wide.u32 	%rd33, %r27, 4;
-	add.s64 	%rd34, %rd3, %rd33;
-	ld.global.nc.u32 	%r28, [%rd34];
-	cvt.u64.u32 	%rd7, %r28;
-	mul.wide.u32 	%rd35, %r28, 4;
-	add.s64 	%rd36, %rd2, %rd35;
-	ld.global.nc.u32 	%r13, [%rd36];
-	setp.eq.s32 	%p8, %r13, 0;
-	@%p8 bra 	$L__BB2_12;
-
-	shl.b64 	%rd37, %rd7, 2;
-	add.s64 	%rd38, %rd1, %rd37;
-	cvt.rn.f32.u32 	%f27, %r13;
-	ld.global.nc.f32 	%f28, [%rd38];
-	div.rn.f32 	%f29, %f28, %f27;
-	add.f32 	%f49, %f49, %f29;
-
-$L__BB2_12:
-	add.s32 	%r29, %r35, 2;
-	mul.wide.u32 	%rd39, %r29, 4;
-	add.s64 	%rd40, %rd3, %rd39;
-	ld.global.nc.u32 	%r30, [%rd40];
-	cvt.u64.u32 	%rd8, %r30;
-	mul.wide.u32 	%rd41, %r30, 4;
-	add.s64 	%rd42, %rd2, %rd41;
-	ld.global.nc.u32 	%r14, [%rd42];
-	setp.eq.s32 	%p9, %r14, 0;
-	@%p9 bra 	$L__BB2_14;
-
-	shl.b64 	%rd43, %rd8, 2;
-	add.s64 	%rd44, %rd1, %rd43;
-	cvt.rn.f32.u32 	%f30, %r14;
-	ld.global.nc.f32 	%f31, [%rd44];
-	div.rn.f32 	%f32, %f31, %f30;
-	add.f32 	%f49, %f49, %f32;
-
-$L__BB2_14:
-	add.s32 	%r31, %r35, 3;
-	mul.wide.u32 	%rd45, %r31, 4;
-	add.s64 	%rd46, %rd3, %rd45;
-	ld.global.nc.u32 	%r32, [%rd46];
-	cvt.u64.u32 	%rd9, %r32;
-	mul.wide.u32 	%rd47, %r32, 4;
-	add.s64 	%rd48, %rd2, %rd47;
-	ld.global.nc.u32 	%r15, [%rd48];
-	setp.eq.s32 	%p10, %r15, 0;
-	@%p10 bra 	$L__BB2_16;
-
-	shl.b64 	%rd49, %rd9, 2;
-	add.s64 	%rd50, %rd1, %rd49;
-	cvt.rn.f32.u32 	%f33, %r15;
-	ld.global.nc.f32 	%f34, [%rd50];
-	div.rn.f32 	%f35, %f34, %f33;
-	add.f32 	%f49, %f49, %f35;
-
-$L__BB2_16:
-	add.s32 	%r35, %r35, 4;
-	setp.lt.u32 	%p11, %r35, %r2;
-	@%p11 bra 	$L__BB2_8;
-
-$L__BB2_17:
-	cvt.rn.f32.u32 	%f36, %r17;
-	cvta.to.global.u64 	%rd51, %rd12;
-	ld.global.nc.f32 	%f37, [%rd51];
-	div.rn.f32 	%f38, %f37, %f36;
-	mov.f32 	%f39, 0f3F800000;
-	sub.f32 	%f40, %f39, %f16;
-	div.rn.f32 	%f41, %f40, %f36;
-	add.f32 	%f42, %f49, %f38;
-	fma.rn.f32 	%f43, %f42, %f16, %f41;
-	cvta.to.global.u64 	%rd52, %rd11;
-	shl.b64 	%rd53, %rd4, 2;
-	add.s64 	%rd54, %rd52, %rd53;
-	st.global.f32 	[%rd54], %f43;
-
-$L__BB2_18:
-	ret;
-
-}
-	// .globl	pagerank_diff_kernel
-.visible .entry pagerank_diff_kernel(
-	.param .u64 pagerank_diff_kernel_param_0,
-	.param .u64 pagerank_diff_kernel_param_1,
-	.param .u32 pagerank_diff_kernel_param_2,
-	.param .u64 pagerank_diff_kernel_param_3
-)
-{
-	.reg .pred 	%p<6>;
-	.reg .f32 	%f<13>;
-	.reg .b32 	%r<15>;
-	.reg .b64 	%rd<10>;
-
-
-	ld.param.u64 	%rd1, [pagerank_diff_kernel_param_0];
-	ld.param.u64 	%rd2, [pagerank_diff_kernel_param_1];
-	ld.param.u32 	%r8, [pagerank_diff_kernel_param_2];
-	ld.param.u64 	%rd3, [pagerank_diff_kernel_param_3];
-	mov.u32 	%r1, %ntid.x;
-	mov.u32 	%r9, %ctaid.x;
+	ld.param.u64 	%rd1, [pagerank_diff_partial_kernel_param_0];
+	ld.param.u64 	%rd2, [pagerank_diff_partial_kernel_param_1];
+	ld.param.u32 	%r5, [pagerank_diff_partial_kernel_param_2];
+	ld.param.u64 	%rd3, [pagerank_diff_partial_kernel_param_3];
+	mov.u32 	%r1, %ctaid.x;
+	shl.b32 	%r6, %r1, 8;
 	mov.u32 	%r2, %tid.x;
-	mad.lo.s32 	%r3, %r9, %r1, %r2;
-	setp.ge.u32 	%p1, %r3, %r8;
-	mov.f32 	%f12, 0f00000000;
-	@%p1 bra 	$L__BB3_2;
+	add.s32 	%r3, %r6, %r2;
+	setp.ge.u32 	%p1, %r3, %r5;
+	mov.f64 	%fd32, 0d0000000000000000;
+	@%p1 bra 	$L__BB2_2;
 
 	cvta.to.global.u64 	%rd4, %rd1;
-	mul.wide.u32 	%rd5, %r3, 4;
+	mul.wide.u32 	%rd5, %r3, 8;
 	add.s64 	%rd6, %rd4, %rd5;
 	cvta.to.global.u64 	%rd7, %rd2;
 	add.s64 	%rd8, %rd7, %rd5;
-	ld.global.nc.f32 	%f4, [%rd8];
-	ld.global.nc.f32 	%f5, [%rd6];
-	sub.f32 	%f6, %f5, %f4;
-	abs.f32 	%f12, %f6;
+	ld.global.nc.f64 	%fd4, [%rd8];
+	ld.global.nc.f64 	%fd5, [%rd6];
+	sub.rn.f64 	%fd6, %fd5, %fd4;
+	abs.f64 	%fd32, %fd6;
+
+$L__BB2_2:
+	shl.b32 	%r7, %r2, 3;
+	mov.u32 	%r8, _ZZ28pagerank_diff_partial_kernelE6shared;
+	add.s32 	%r4, %r8, %r7;
+	st.shared.f64 	[%r4], %fd32;
+	bar.sync 	0;
+	setp.gt.u32 	%p2, %r2, 127;
+	@%p2 bra 	$L__BB2_4;
+
+	ld.shared.f64 	%fd7, [%r4];
+	ld.shared.f64 	%fd8, [%r4+1024];
+	max.f64 	%fd9, %fd7, %fd8;
+	st.shared.f64 	[%r4], %fd9;
+
+$L__BB2_4:
+	bar.sync 	0;
+	setp.gt.u32 	%p3, %r2, 63;
+	@%p3 bra 	$L__BB2_6;
+
+	ld.shared.f64 	%fd10, [%r4];
+	ld.shared.f64 	%fd11, [%r4+512];
+	max.f64 	%fd12, %fd10, %fd11;
+	st.shared.f64 	[%r4], %fd12;
+
+$L__BB2_6:
+	bar.sync 	0;
+	setp.gt.u32 	%p4, %r2, 31;
+	@%p4 bra 	$L__BB2_8;
+
+	ld.shared.f64 	%fd13, [%r4];
+	ld.shared.f64 	%fd14, [%r4+256];
+	max.f64 	%fd15, %fd13, %fd14;
+	st.shared.f64 	[%r4], %fd15;
+
+$L__BB2_8:
+	bar.sync 	0;
+	setp.gt.u32 	%p5, %r2, 15;
+	@%p5 bra 	$L__BB2_10;
+
+	ld.shared.f64 	%fd16, [%r4];
+	ld.shared.f64 	%fd17, [%r4+128];
+	max.f64 	%fd18, %fd16, %fd17;
+	st.shared.f64 	[%r4], %fd18;
+
+$L__BB2_10:
+	bar.sync 	0;
+	setp.gt.u32 	%p6, %r2, 7;
+	@%p6 bra 	$L__BB2_12;
+
+	ld.shared.f64 	%fd19, [%r4];
+	ld.shared.f64 	%fd20, [%r4+64];
+	max.f64 	%fd21, %fd19, %fd20;
+	st.shared.f64 	[%r4], %fd21;
+
+$L__BB2_12:
+	bar.sync 	0;
+	setp.gt.u32 	%p7, %r2, 3;
+	@%p7 bra 	$L__BB2_14;
+
+	ld.shared.f64 	%fd22, [%r4];
+	ld.shared.f64 	%fd23, [%r4+32];
+	max.f64 	%fd24, %fd22, %fd23;
+	st.shared.f64 	[%r4], %fd24;
+
+$L__BB2_14:
+	bar.sync 	0;
+	setp.gt.u32 	%p8, %r2, 1;
+	@%p8 bra 	$L__BB2_16;
+
+	ld.shared.f64 	%fd25, [%r4];
+	ld.shared.f64 	%fd26, [%r4+16];
+	max.f64 	%fd27, %fd25, %fd26;
+	st.shared.f64 	[%r4], %fd27;
+
+$L__BB2_16:
+	bar.sync 	0;
+	setp.ne.s32 	%p9, %r2, 0;
+	@%p9 bra 	$L__BB2_18;
+
+	ld.shared.f64 	%fd28, [%r4];
+	ld.shared.f64 	%fd29, [_ZZ28pagerank_diff_partial_kernelE6shared+8];
+	max.f64 	%fd30, %fd28, %fd29;
+	st.shared.f64 	[%r4], %fd30;
+
+$L__BB2_18:
+	bar.sync 	0;
+	@%p9 bra 	$L__BB2_20;
+
+	ld.shared.f64 	%fd31, [_ZZ28pagerank_diff_partial_kernelE6shared];
+	cvta.to.global.u64 	%rd9, %rd3;
+	mul.wide.u32 	%rd10, %r1, 8;
+	add.s64 	%rd11, %rd9, %rd10;
+	st.global.f64 	[%rd11], %fd31;
+
+$L__BB2_20:
+	ret;
+
+}
+	// .globl	reduce_sum_kernel
+.visible .entry reduce_sum_kernel(
+	.param .u64 reduce_sum_kernel_param_0,
+	.param .u32 reduce_sum_kernel_param_1,
+	.param .u64 reduce_sum_kernel_param_2
+)
+{
+	.reg .pred 	%p<12>;
+	.reg .b32 	%r<9>;
+	.reg .f64 	%fd<34>;
+	.reg .b64 	%rd<7>;
+	// demoted variable
+	.shared .align 8 .b8 _ZZ17reduce_sum_kernelE6shared[2048];
+
+	ld.param.u64 	%rd2, [reduce_sum_kernel_param_0];
+	ld.param.u32 	%r5, [reduce_sum_kernel_param_1];
+	ld.param.u64 	%rd3, [reduce_sum_kernel_param_2];
+	mov.u32 	%r1, %tid.x;
+	setp.ge.u32 	%p1, %r1, %r5;
+	mov.f64 	%fd33, 0d0000000000000000;
+	@%p1 bra 	$L__BB3_3;
+
+	cvta.to.global.u64 	%rd1, %rd2;
+	mov.f64 	%fd33, 0d0000000000000000;
+	mov.u32 	%r8, %r1;
 
 $L__BB3_2:
-	shl.b32 	%r10, %r2, 2;
-	mov.u32 	%r11, sdata;
-	add.s32 	%r4, %r11, %r10;
-	st.shared.f32 	[%r4], %f12;
-	bar.sync 	0;
-	shr.u32 	%r14, %r1, 1;
-	setp.eq.s32 	%p2, %r14, 0;
-	@%p2 bra 	$L__BB3_6;
+	mul.wide.u32 	%rd4, %r8, 8;
+	add.s64 	%rd5, %rd1, %rd4;
+	ld.global.nc.f64 	%fd6, [%rd5];
+	add.rn.f64 	%fd33, %fd33, %fd6;
+	add.s32 	%r8, %r8, 256;
+	setp.lt.u32 	%p2, %r8, %r5;
+	@%p2 bra 	$L__BB3_2;
 
 $L__BB3_3:
-	setp.ge.u32 	%p3, %r2, %r14;
+	shl.b32 	%r6, %r1, 3;
+	mov.u32 	%r7, _ZZ17reduce_sum_kernelE6shared;
+	add.s32 	%r4, %r7, %r6;
+	st.shared.f64 	[%r4], %fd33;
+	bar.sync 	0;
+	setp.gt.u32 	%p3, %r1, 127;
 	@%p3 bra 	$L__BB3_5;
 
-	shl.b32 	%r12, %r14, 2;
-	add.s32 	%r13, %r4, %r12;
-	ld.shared.f32 	%f7, [%r4];
-	ld.shared.f32 	%f8, [%r13];
-	add.f32 	%f9, %f8, %f7;
-	st.shared.f32 	[%r4], %f9;
+	ld.shared.f64 	%fd7, [%r4];
+	ld.shared.f64 	%fd8, [%r4+1024];
+	add.rn.f64 	%fd9, %fd7, %fd8;
+	st.shared.f64 	[%r4], %fd9;
 
 $L__BB3_5:
 	bar.sync 	0;
-	shr.u32 	%r14, %r14, 1;
-	setp.ne.s32 	%p4, %r14, 0;
-	@%p4 bra 	$L__BB3_3;
+	setp.gt.u32 	%p4, %r1, 63;
+	@%p4 bra 	$L__BB3_7;
 
-$L__BB3_6:
-	setp.ne.s32 	%p5, %r2, 0;
-	@%p5 bra 	$L__BB3_8;
+	ld.shared.f64 	%fd10, [%r4];
+	ld.shared.f64 	%fd11, [%r4+512];
+	add.rn.f64 	%fd12, %fd10, %fd11;
+	st.shared.f64 	[%r4], %fd12;
 
-	ld.shared.f32 	%f10, [sdata];
-	cvta.to.global.u64 	%rd9, %rd3;
-	atom.global.add.f32 	%f11, [%rd9], %f10;
+$L__BB3_7:
+	bar.sync 	0;
+	setp.gt.u32 	%p5, %r1, 31;
+	@%p5 bra 	$L__BB3_9;
 
-$L__BB3_8:
+	ld.shared.f64 	%fd13, [%r4];
+	ld.shared.f64 	%fd14, [%r4+256];
+	add.rn.f64 	%fd15, %fd13, %fd14;
+	st.shared.f64 	[%r4], %fd15;
+
+$L__BB3_9:
+	bar.sync 	0;
+	setp.gt.u32 	%p6, %r1, 15;
+	@%p6 bra 	$L__BB3_11;
+
+	ld.shared.f64 	%fd16, [%r4];
+	ld.shared.f64 	%fd17, [%r4+128];
+	add.rn.f64 	%fd18, %fd16, %fd17;
+	st.shared.f64 	[%r4], %fd18;
+
+$L__BB3_11:
+	bar.sync 	0;
+	setp.gt.u32 	%p7, %r1, 7;
+	@%p7 bra 	$L__BB3_13;
+
+	ld.shared.f64 	%fd19, [%r4];
+	ld.shared.f64 	%fd20, [%r4+64];
+	add.rn.f64 	%fd21, %fd19, %fd20;
+	st.shared.f64 	[%r4], %fd21;
+
+$L__BB3_13:
+	bar.sync 	0;
+	setp.gt.u32 	%p8, %r1, 3;
+	@%p8 bra 	$L__BB3_15;
+
+	ld.shared.f64 	%fd22, [%r4];
+	ld.shared.f64 	%fd23, [%r4+32];
+	add.rn.f64 	%fd24, %fd22, %fd23;
+	st.shared.f64 	[%r4], %fd24;
+
+$L__BB3_15:
+	bar.sync 	0;
+	setp.gt.u32 	%p9, %r1, 1;
+	@%p9 bra 	$L__BB3_17;
+
+	ld.shared.f64 	%fd25, [%r4];
+	ld.shared.f64 	%fd26, [%r4+16];
+	add.rn.f64 	%fd27, %fd25, %fd26;
+	st.shared.f64 	[%r4], %fd27;
+
+$L__BB3_17:
+	bar.sync 	0;
+	setp.ne.s32 	%p10, %r1, 0;
+	@%p10 bra 	$L__BB3_19;
+
+	ld.shared.f64 	%fd28, [%r4];
+	ld.shared.f64 	%fd29, [_ZZ17reduce_sum_kernelE6shared+8];
+	add.rn.f64 	%fd30, %fd28, %fd29;
+	st.shared.f64 	[%r4], %fd30;
+
+$L__BB3_19:
+	bar.sync 	0;
+	@%p10 bra 	$L__BB3_21;
+
+	ld.shared.f64 	%fd31, [_ZZ17reduce_sum_kernelE6shared];
+	cvta.to.global.u64 	%rd6, %rd3;
+	st.global.f64 	[%rd6], %fd31;
+
+$L__BB3_21:
+	ret;
+
+}
+	// .globl	reduce_max_kernel
+.visible .entry reduce_max_kernel(
+	.param .u64 reduce_max_kernel_param_0,
+	.param .u32 reduce_max_kernel_param_1,
+	.param .u64 reduce_max_kernel_param_2
+)
+{
+	.reg .pred 	%p<12>;
+	.reg .b32 	%r<9>;
+	.reg .f64 	%fd<34>;
+	.reg .b64 	%rd<7>;
+	// demoted variable
+	.shared .align 8 .b8 _ZZ17reduce_max_kernelE6shared[2048];
+
+	ld.param.u64 	%rd2, [reduce_max_kernel_param_0];
+	ld.param.u32 	%r5, [reduce_max_kernel_param_1];
+	ld.param.u64 	%rd3, [reduce_max_kernel_param_2];
+	mov.u32 	%r1, %tid.x;
+	setp.ge.u32 	%p1, %r1, %r5;
+	mov.f64 	%fd33, 0d0000000000000000;
+	@%p1 bra 	$L__BB4_3;
+
+	cvta.to.global.u64 	%rd1, %rd2;
+	mov.f64 	%fd33, 0d0000000000000000;
+	mov.u32 	%r8, %r1;
+
+$L__BB4_2:
+	mul.wide.u32 	%rd4, %r8, 8;
+	add.s64 	%rd5, %rd1, %rd4;
+	ld.global.nc.f64 	%fd6, [%rd5];
+	max.f64 	%fd33, %fd33, %fd6;
+	add.s32 	%r8, %r8, 256;
+	setp.lt.u32 	%p2, %r8, %r5;
+	@%p2 bra 	$L__BB4_2;
+
+$L__BB4_3:
+	shl.b32 	%r6, %r1, 3;
+	mov.u32 	%r7, _ZZ17reduce_max_kernelE6shared;
+	add.s32 	%r4, %r7, %r6;
+	st.shared.f64 	[%r4], %fd33;
+	bar.sync 	0;
+	setp.gt.u32 	%p3, %r1, 127;
+	@%p3 bra 	$L__BB4_5;
+
+	ld.shared.f64 	%fd7, [%r4];
+	ld.shared.f64 	%fd8, [%r4+1024];
+	max.f64 	%fd9, %fd7, %fd8;
+	st.shared.f64 	[%r4], %fd9;
+
+$L__BB4_5:
+	bar.sync 	0;
+	setp.gt.u32 	%p4, %r1, 63;
+	@%p4 bra 	$L__BB4_7;
+
+	ld.shared.f64 	%fd10, [%r4];
+	ld.shared.f64 	%fd11, [%r4+512];
+	max.f64 	%fd12, %fd10, %fd11;
+	st.shared.f64 	[%r4], %fd12;
+
+$L__BB4_7:
+	bar.sync 	0;
+	setp.gt.u32 	%p5, %r1, 31;
+	@%p5 bra 	$L__BB4_9;
+
+	ld.shared.f64 	%fd13, [%r4];
+	ld.shared.f64 	%fd14, [%r4+256];
+	max.f64 	%fd15, %fd13, %fd14;
+	st.shared.f64 	[%r4], %fd15;
+
+$L__BB4_9:
+	bar.sync 	0;
+	setp.gt.u32 	%p6, %r1, 15;
+	@%p6 bra 	$L__BB4_11;
+
+	ld.shared.f64 	%fd16, [%r4];
+	ld.shared.f64 	%fd17, [%r4+128];
+	max.f64 	%fd18, %fd16, %fd17;
+	st.shared.f64 	[%r4], %fd18;
+
+$L__BB4_11:
+	bar.sync 	0;
+	setp.gt.u32 	%p7, %r1, 7;
+	@%p7 bra 	$L__BB4_13;
+
+	ld.shared.f64 	%fd19, [%r4];
+	ld.shared.f64 	%fd20, [%r4+64];
+	max.f64 	%fd21, %fd19, %fd20;
+	st.shared.f64 	[%r4], %fd21;
+
+$L__BB4_13:
+	bar.sync 	0;
+	setp.gt.u32 	%p8, %r1, 3;
+	@%p8 bra 	$L__BB4_15;
+
+	ld.shared.f64 	%fd22, [%r4];
+	ld.shared.f64 	%fd23, [%r4+32];
+	max.f64 	%fd24, %fd22, %fd23;
+	st.shared.f64 	[%r4], %fd24;
+
+$L__BB4_15:
+	bar.sync 	0;
+	setp.gt.u32 	%p9, %r1, 1;
+	@%p9 bra 	$L__BB4_17;
+
+	ld.shared.f64 	%fd25, [%r4];
+	ld.shared.f64 	%fd26, [%r4+16];
+	max.f64 	%fd27, %fd25, %fd26;
+	st.shared.f64 	[%r4], %fd27;
+
+$L__BB4_17:
+	bar.sync 	0;
+	setp.ne.s32 	%p10, %r1, 0;
+	@%p10 bra 	$L__BB4_19;
+
+	ld.shared.f64 	%fd28, [%r4];
+	ld.shared.f64 	%fd29, [_ZZ17reduce_max_kernelE6shared+8];
+	max.f64 	%fd30, %fd28, %fd29;
+	st.shared.f64 	[%r4], %fd30;
+
+$L__BB4_19:
+	bar.sync 	0;
+	@%p10 bra 	$L__BB4_21;
+
+	ld.shared.f64 	%fd31, [_ZZ17reduce_max_kernelE6shared];
+	cvta.to.global.u64 	%rd6, %rd3;
+	st.global.f64 	[%rd6], %fd31;
+
+$L__BB4_21:
+	ret;
+
+}
+	// .globl	pagerank_pull_kernel
+.visible .entry pagerank_pull_kernel(
+	.param .u64 pagerank_pull_kernel_param_0,
+	.param .u64 pagerank_pull_kernel_param_1,
+	.param .u64 pagerank_pull_kernel_param_2,
+	.param .u64 pagerank_pull_kernel_param_3,
+	.param .u64 pagerank_pull_kernel_param_4,
+	.param .u64 pagerank_pull_kernel_param_5,
+	.param .u32 pagerank_pull_kernel_param_6,
+	.param .f64 pagerank_pull_kernel_param_7
+)
+{
+	.reg .pred 	%p<7>;
+	.reg .b32 	%r<37>;
+	.reg .f64 	%fd<46>;
+	.reg .b64 	%rd<50>;
+
+
+	ld.param.u64 	%rd5, [pagerank_pull_kernel_param_0];
+	ld.param.u64 	%rd8, [pagerank_pull_kernel_param_1];
+	ld.param.u64 	%rd9, [pagerank_pull_kernel_param_2];
+	ld.param.u64 	%rd6, [pagerank_pull_kernel_param_3];
+	ld.param.u64 	%rd10, [pagerank_pull_kernel_param_4];
+	ld.param.u64 	%rd7, [pagerank_pull_kernel_param_5];
+	ld.param.u32 	%r12, [pagerank_pull_kernel_param_6];
+	ld.param.f64 	%fd9, [pagerank_pull_kernel_param_7];
+	cvta.to.global.u64 	%rd1, %rd10;
+	cvta.to.global.u64 	%rd2, %rd9;
+	cvta.to.global.u64 	%rd3, %rd8;
+	mov.u32 	%r13, %ntid.x;
+	mov.u32 	%r14, %ctaid.x;
+	mov.u32 	%r15, %tid.x;
+	mad.lo.s32 	%r1, %r14, %r13, %r15;
+	setp.ge.u32 	%p1, %r1, %r12;
+	@%p1 bra 	$L__BB5_8;
+
+	cvta.to.global.u64 	%rd11, %rd5;
+	cvta.to.global.u64 	%rd12, %rd7;
+	mov.f64 	%fd10, 0d3FF0000000000000;
+	sub.rn.f64 	%fd11, %fd10, %fd9;
+	cvt.rn.f64.u32 	%fd12, %r12;
+	div.rn.f64 	%fd13, %fd11, %fd12;
+	ld.global.nc.f64 	%fd14, [%rd12];
+	mul.rn.f64 	%fd15, %fd9, %fd14;
+	div.rn.f64 	%fd16, %fd15, %fd12;
+	add.rn.f64 	%fd45, %fd13, %fd16;
+	cvt.u64.u32 	%rd4, %r1;
+	mul.wide.u32 	%rd13, %r1, 4;
+	add.s64 	%rd14, %rd11, %rd13;
+	add.s32 	%r16, %r1, 1;
+	mul.wide.u32 	%rd15, %r16, 4;
+	add.s64 	%rd16, %rd11, %rd15;
+	ld.global.nc.u32 	%r2, [%rd16];
+	ld.global.nc.u32 	%r3, [%rd14];
+	setp.le.u32 	%p2, %r2, %r3;
+	@%p2 bra 	$L__BB5_7;
+
+	sub.s32 	%r17, %r2, %r3;
+	and.b32  	%r34, %r17, 3;
+	setp.eq.s32 	%p3, %r34, 0;
+	mov.u32 	%r35, %r3;
+	@%p3 bra 	$L__BB5_5;
+
+	mov.u32 	%r35, %r3;
+
+$L__BB5_4:
+	.pragma "nounroll";
+	mul.wide.u32 	%rd17, %r35, 4;
+	add.s64 	%rd18, %rd3, %rd17;
+	ld.global.nc.u32 	%r18, [%rd18];
+	mul.wide.u32 	%rd19, %r18, 8;
+	add.s64 	%rd20, %rd2, %rd19;
+	ld.global.nc.f64 	%fd18, [%rd20];
+	mul.rn.f64 	%fd19, %fd9, %fd18;
+	mul.wide.u32 	%rd21, %r18, 4;
+	add.s64 	%rd22, %rd1, %rd21;
+	ld.global.nc.u32 	%r19, [%rd22];
+	cvt.rn.f64.u32 	%fd20, %r19;
+	div.rn.f64 	%fd21, %fd19, %fd20;
+	add.rn.f64 	%fd45, %fd45, %fd21;
+	add.s32 	%r35, %r35, 1;
+	add.s32 	%r34, %r34, -1;
+	setp.ne.s32 	%p4, %r34, 0;
+	@%p4 bra 	$L__BB5_4;
+
+$L__BB5_5:
+	not.b32 	%r20, %r3;
+	add.s32 	%r21, %r2, %r20;
+	setp.lt.u32 	%p5, %r21, 3;
+	@%p5 bra 	$L__BB5_7;
+
+$L__BB5_6:
+	mul.wide.u32 	%rd23, %r35, 4;
+	add.s64 	%rd24, %rd3, %rd23;
+	ld.global.nc.u32 	%r22, [%rd24];
+	mul.wide.u32 	%rd25, %r22, 8;
+	add.s64 	%rd26, %rd2, %rd25;
+	ld.global.nc.f64 	%fd22, [%rd26];
+	mul.rn.f64 	%fd23, %fd9, %fd22;
+	mul.wide.u32 	%rd27, %r22, 4;
+	add.s64 	%rd28, %rd1, %rd27;
+	ld.global.nc.u32 	%r23, [%rd28];
+	cvt.rn.f64.u32 	%fd24, %r23;
+	div.rn.f64 	%fd25, %fd23, %fd24;
+	add.rn.f64 	%fd26, %fd45, %fd25;
+	add.s32 	%r24, %r35, 1;
+	mul.wide.u32 	%rd29, %r24, 4;
+	add.s64 	%rd30, %rd3, %rd29;
+	ld.global.nc.u32 	%r25, [%rd30];
+	mul.wide.u32 	%rd31, %r25, 8;
+	add.s64 	%rd32, %rd2, %rd31;
+	ld.global.nc.f64 	%fd27, [%rd32];
+	mul.rn.f64 	%fd28, %fd9, %fd27;
+	mul.wide.u32 	%rd33, %r25, 4;
+	add.s64 	%rd34, %rd1, %rd33;
+	ld.global.nc.u32 	%r26, [%rd34];
+	cvt.rn.f64.u32 	%fd29, %r26;
+	div.rn.f64 	%fd30, %fd28, %fd29;
+	add.rn.f64 	%fd31, %fd26, %fd30;
+	add.s32 	%r27, %r35, 2;
+	mul.wide.u32 	%rd35, %r27, 4;
+	add.s64 	%rd36, %rd3, %rd35;
+	ld.global.nc.u32 	%r28, [%rd36];
+	mul.wide.u32 	%rd37, %r28, 8;
+	add.s64 	%rd38, %rd2, %rd37;
+	ld.global.nc.f64 	%fd32, [%rd38];
+	mul.rn.f64 	%fd33, %fd9, %fd32;
+	mul.wide.u32 	%rd39, %r28, 4;
+	add.s64 	%rd40, %rd1, %rd39;
+	ld.global.nc.u32 	%r29, [%rd40];
+	cvt.rn.f64.u32 	%fd34, %r29;
+	div.rn.f64 	%fd35, %fd33, %fd34;
+	add.rn.f64 	%fd36, %fd31, %fd35;
+	add.s32 	%r30, %r35, 3;
+	mul.wide.u32 	%rd41, %r30, 4;
+	add.s64 	%rd42, %rd3, %rd41;
+	ld.global.nc.u32 	%r31, [%rd42];
+	mul.wide.u32 	%rd43, %r31, 8;
+	add.s64 	%rd44, %rd2, %rd43;
+	ld.global.nc.f64 	%fd37, [%rd44];
+	mul.rn.f64 	%fd38, %fd9, %fd37;
+	mul.wide.u32 	%rd45, %r31, 4;
+	add.s64 	%rd46, %rd1, %rd45;
+	ld.global.nc.u32 	%r32, [%rd46];
+	cvt.rn.f64.u32 	%fd39, %r32;
+	div.rn.f64 	%fd40, %fd38, %fd39;
+	add.rn.f64 	%fd45, %fd36, %fd40;
+	add.s32 	%r35, %r35, 4;
+	setp.lt.u32 	%p6, %r35, %r2;
+	@%p6 bra 	$L__BB5_6;
+
+$L__BB5_7:
+	cvta.to.global.u64 	%rd47, %rd6;
+	shl.b64 	%rd48, %rd4, 3;
+	add.s64 	%rd49, %rd47, %rd48;
+	st.global.f64 	[%rd49], %fd45;
+
+$L__BB5_8:
 	ret;
 
 }

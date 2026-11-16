@@ -103,11 +103,11 @@ fn test_bfs_path() {
 fn test_pagerank_k4() {
     let (offsets, targets) = k4_csr();
     let graph = create_gpu_graph(&offsets, &targets);
-    let result = pagerank::pagerank(&graph, 0.85, 100, 1e-6).expect("PageRank failed");
+    let result = pagerank::pagerank(&graph, 0.85, 100, 1e-6, None).expect("PageRank failed");
 
     assert!(result.converged, "PageRank should converge on K4");
     // Uniform graph: all ranks should be approximately 0.25
-    let expected = 0.25f32;
+    let expected = 0.25f64;
     for (i, &r) in result.ranks.iter().enumerate() {
         assert!(
             (r - expected).abs() < 0.01,
@@ -138,8 +138,8 @@ fn test_empty_graph() {
             .total_triangles,
         0
     );
-    let ranks = pagerank::pagerank(&graph, 0.85, 20, 1e-6).unwrap();
-    assert_eq!(ranks.ranks, Vec::<f32>::new());
+    let ranks = pagerank::pagerank(&graph, 0.85, 20, 1e-6, None).unwrap();
+    assert_eq!(ranks.ranks, Vec::<f64>::new());
     assert!(ranks.converged);
     assert_eq!(
         k_truss::k_truss(&graph, 3).unwrap().edges,
@@ -175,7 +175,7 @@ fn test_edgeless_graph() {
     assert_eq!((result.reachable, result.max_depth), (1, 0));
 
     // Every node is dangling: the rank is spread evenly instead of leaking.
-    let ranks = pagerank::pagerank(&graph, 0.85, 50, 1e-7).unwrap();
+    let ranks = pagerank::pagerank(&graph, 0.85, 50, 1e-7, None).unwrap();
     for (i, &r) in ranks.ranks.iter().enumerate() {
         assert!((r - 1.0 / 3.0).abs() < 1e-5, "node {i} rank {r}");
     }

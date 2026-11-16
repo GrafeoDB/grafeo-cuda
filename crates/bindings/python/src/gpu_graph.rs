@@ -100,11 +100,11 @@ impl PyGpuGraph {
     fn pagerank<'py>(
         &self,
         py: Python<'py>,
-        damping: f32,
+        damping: f64,
         max_iterations: u32,
-        tolerance: f32,
+        tolerance: f64,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let result = pagerank::pagerank(&self.inner, damping, max_iterations, tolerance)
+        let result = pagerank::pagerank(&self.inner, damping, max_iterations, tolerance, None)
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
 
         let dict = PyDict::new(py);

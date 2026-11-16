@@ -13,7 +13,7 @@ struct Args {
 
     /// Damping factor.
     #[arg(long, default_value = "0.85")]
-    damping: f32,
+    damping: f64,
 
     /// Maximum iterations.
     #[arg(long, default_value = "20")]
@@ -21,7 +21,7 @@ struct Args {
 
     /// Convergence tolerance.
     #[arg(long, default_value = "1e-6")]
-    tolerance: f32,
+    tolerance: f64,
 
     /// Number of benchmark runs.
     #[arg(long, default_value = "5")]
@@ -58,6 +58,7 @@ fn main() {
             args.damping,
             args.max_iterations,
             args.tolerance,
+            None,
         );
     }
 
@@ -70,6 +71,7 @@ fn main() {
             args.damping,
             args.max_iterations,
             args.tolerance,
+            None,
         )
         .expect("pagerank failed");
         times.push(result.time_seconds);
@@ -85,7 +87,7 @@ fn main() {
     };
 
     // Find top 5 nodes by rank
-    let mut ranked: Vec<(usize, f32)> = pr.ranks.iter().copied().enumerate().collect();
+    let mut ranked: Vec<(usize, f64)> = pr.ranks.iter().copied().enumerate().collect();
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
     let top5: Vec<_> = ranked.iter().take(5).collect();
 

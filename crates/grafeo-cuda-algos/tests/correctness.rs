@@ -11,6 +11,7 @@
 //! `cargo test -p grafeo-cuda-algos -- --ignored` on a machine with a GPU.
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 use grafeo_adapters::plugins::algorithms;
 use grafeo_common::types::{EdgeId, NodeId, Value};
@@ -91,8 +92,8 @@ use proptest::prelude::*;
 
 use grafeo_cuda_algos::{bfs, k_truss, pagerank, triangle_counting};
 use grafeo_cuda_core::{
-    CsrArrays, GpuDevice, GpuGraph, export_directed_multigraph, export_simple_undirected,
-    from_edge_pairs_oriented,
+    CsrArrays, CudaError, GpuDevice, GpuGraph, export_directed_multigraph,
+    export_simple_undirected, from_edge_pairs, from_edge_pairs_oriented,
 };
 
 // ---- graph builders ----
@@ -291,25 +292,54 @@ fn check_bfs(name: &str, cpu_store: &Db, gpu: &GpuGraph, source: u32) {
     );
 }
 
-fn check_pagerank(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
+/// GPU PageRank on the graph shape the CPU reads for `directed` (the directed
+/// multigraph, or the simple undirected graph), against Grafeo's CPU
+/// PageRank with the same arguments.
+fn check_pagerank(name: &str, cpu_store: &Db, directed: bool) {
     let ids = cpu_store.node_ids();
     let snap = cpu_store.snap();
-    // The GPU graph is the simple undirected (symmetric) one, as is the CPU's
-    // undirected PageRank: parallel edges once, self-loops ignored.
-    let cpu = algorithms::pagerank(snap.store(), snap.view(), 0.85, 1000, 1e-12, false).unwrap();
-    let result = pagerank::pagerank(gpu, 0.85, 1000, 1e-7).unwrap();
+    let cpu = algorithms::pagerank(snap.store(), snap.view(), 0.85, 100, 1e-6, directed).unwrap();
+    let csr = cpu_store.export(!directed);
+    let gpu = GpuGraph::from_csr_arrays(csr, &device()).expect("GPU transfer failed");
+    let result = pagerank::pagerank(&gpu, 0.85, 100, 1e-6, None).unwrap();
     assert_eq!(result.ranks.len(), ids.len(), "{name}: rank count");
-    for (i, id) in ids.iter().enumerate() {
-        let (gpu_rank, cpu_rank) = (f64::from(result.ranks[i]), cpu[id]);
+    for (index, node) in ids.iter().enumerate() {
+        let diff = (result.ranks[index] - cpu[node]).abs();
         assert!(
-            (gpu_rank - cpu_rank).abs() < 1e-4,
-            "{name}: node {i} GPU rank {gpu_rank} vs CPU rank {cpu_rank}"
+            diff <= 1e-12,
+            "{name} (directed {directed}): node {node:?} gpu {} cpu {}",
+            result.ranks[index],
+            cpu[node]
         );
     }
-    if !ids.is_empty() {
-        let total: f64 = result.ranks.iter().map(|&r| f64::from(r)).sum();
-        assert!((total - 1.0).abs() < 1e-3, "{name}: ranks sum to {total}");
+}
+
+/// A seeded directed multigraph (duplicates and self-loops kept), from a small
+/// inline LCG so no random-number crate is needed.
+fn random_graph(nodes: u32, edges: usize, seed: u64) -> CsrArrays {
+    let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) % u64::from(nodes)) as u32
+    };
+    let pairs: Vec<(u32, u32)> = (0..edges).map(|_| (next(), next())).collect();
+    from_edge_pairs(&pairs, nodes, false)
+}
+
+fn upload_directed(csr: &CsrArrays) -> GpuGraph {
+    GpuGraph::from_csr_arrays(csr.clone(), &device()).expect("GPU transfer failed")
+}
+
+/// A database with `n` nodes and exactly these directed edges.
+fn directed_db(n: usize, edges: &[(usize, usize)]) -> Db {
+    let store = Db::new();
+    let ids: Vec<_> = (0..n).map(|_| store.create_node(&["Node"])).collect();
+    for &(a, b) in edges {
+        store.create_edge(ids[a], ids[b], "EDGE");
     }
+    store
 }
 
 fn check_k_truss(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
@@ -377,9 +407,74 @@ fn test_bfs_path_cpu_vs_gpu() {
 fn test_pagerank_k4_cpu_vs_gpu() {
     let store = create_complete(4);
     let (_, gpu) = upload(&store, &device());
-    let gpu_result = pagerank::pagerank(&gpu, 0.85, 100, 1e-6).unwrap();
+    let gpu_result = pagerank::pagerank(&gpu, 0.85, 100, 1e-6, None).unwrap();
     assert!(gpu_result.converged, "GPU PageRank should converge on K4");
-    check_pagerank("K4", &store, &gpu);
+    check_pagerank("K4", &store, false);
+    check_pagerank("K4", &store, true);
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn pagerank_all_dangling() {
+    let store = directed_db(5, &[]);
+    let gpu = upload_directed(&store.export(false));
+    let result = pagerank::pagerank(&gpu, 0.85, 100, 1e-6, None).unwrap();
+    assert!(result.converged);
+    assert!(result.ranks.iter().all(|&rank| (rank - 0.2).abs() <= 1e-15));
+    check_pagerank("all dangling", &store, true);
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn pagerank_self_loop_only() {
+    let store = directed_db(3, &[(0, 0), (1, 1), (2, 2)]);
+    check_pagerank("self-loops only", &store, true);
+    check_pagerank("self-loops only", &store, false);
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn pagerank_empty_graph() {
+    let gpu = upload_directed(&directed_db(0, &[]).export(false));
+    let result = pagerank::pagerank(&gpu, 0.85, 100, 1e-6, None).unwrap();
+    assert_eq!(result.ranks, Vec::<f64>::new());
+    assert!(result.converged);
+    assert_eq!(result.iterations, 0);
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn pagerank_is_bitwise_repeatable() {
+    let gpu = upload_directed(&random_graph(2_000, 20_000, 7));
+    let first = pagerank::pagerank(&gpu, 0.85, 100, 1e-9, None).unwrap();
+    let second = pagerank::pagerank(&gpu, 0.85, 100, 1e-9, None).unwrap();
+    let bits =
+        |r: &pagerank::PageRankResult| r.ranks.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&first), bits(&second));
+    assert_eq!(first.iterations, second.iterations);
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn pagerank_past_deadline_fails_before_launch() {
+    let gpu = upload_directed(&random_graph(100, 500, 1));
+    let past = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    assert!(matches!(
+        pagerank::pagerank(&gpu, 0.85, 100, 1e-6, Some(past)),
+        Err(CudaError::DeadlineExceeded)
+    ));
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn pagerank_stops_at_deadline_between_iterations() {
+    let gpu = upload_directed(&random_graph(200_000, 2_000_000, 5));
+    let soon = Instant::now() + Duration::from_millis(5);
+    // tolerance 0.0 never converges, so only the deadline can stop it
+    assert!(matches!(
+        pagerank::pagerank(&gpu, 0.85, u32::MAX, 0.0, Some(soon)),
+        Err(CudaError::DeadlineExceeded)
+    ));
 }
 
 #[test]
@@ -424,12 +519,26 @@ fn bfs_matches_cpu_on_catalog_from_every_source() {
 /// PageRank, which spreads that rank over all nodes.
 #[test]
 #[ignore = "needs a CUDA device"]
-fn pagerank_matches_cpu_on_catalog() {
-    let device = device();
+fn pagerank_matches_cpu_on_catalog_undirected() {
     for (name, store) in catalog() {
-        let (_, gpu) = upload(&store, &device);
-        check_pagerank(name, &store, &gpu);
+        check_pagerank(name, &store, false);
     }
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn pagerank_matches_cpu_on_catalog_directed() {
+    for (name, store) in catalog() {
+        check_pagerank(name, &store, true);
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn pagerank_matches_cpu_with_parallel_edges_and_self_loops() {
+    let store = messy(true, true, false);
+    check_pagerank("messy", &store, true);
+    check_pagerank("messy", &store, false);
 }
 
 #[test]
@@ -445,9 +554,7 @@ fn k_truss_matches_cpu_on_catalog() {
 // ---- export edge cases end to end ----
 
 /// GPU results on a graph with self-loops, parallel edges and a node deleted
-/// without its edges, against Grafeo's CPU algorithms on the same graph. The
-/// PageRank reference has no parallel edges: the CSR export counts them once,
-/// Grafeo's directed CPU PageRank weighs them by multiplicity.
+/// without its edges, against Grafeo's CPU algorithms on the same graph.
 #[test]
 #[ignore = "needs a CUDA device"]
 fn messy_graph_matches_cpu() {
@@ -465,7 +572,8 @@ fn messy_graph_matches_cpu() {
     for source in 0..csr.num_nodes {
         check_bfs("messy", &store, &gpu, source);
     }
-    check_pagerank("messy", &messy(true, false, false), &gpu);
+    check_pagerank("messy", &store, true);
+    check_pagerank("messy", &store, false);
     check_k_truss("messy", &store, &gpu);
 }
 
@@ -484,7 +592,7 @@ fn grafeo_db_entry_point_matches_cpu() {
     check_triangles("GrafeoDB", &store, &store.export(true), &gpu);
     check_bfs("GrafeoDB", &store, &gpu, 0);
     check_bfs("GrafeoDB", &store, &gpu, 4);
-    check_pagerank("GrafeoDB", &store, &gpu);
+    check_pagerank("GrafeoDB", &store, false);
     check_k_truss("GrafeoDB", &store, &gpu);
 }
 
@@ -492,16 +600,6 @@ fn grafeo_db_entry_point_matches_cpu() {
 
 fn random_edges() -> impl Strategy<Value = (usize, Vec<(usize, usize)>)> {
     (1usize..16).prop_flat_map(|n| (Just(n), prop::collection::vec((0..n, 0..n), 0..48)))
-}
-
-/// Drops repeated pairs, keeps one copy of each self-loop.
-fn deduplicated_edges(edges: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    edges
-        .iter()
-        .map(|&(a, b)| (a.min(b), a.max(b)))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
 }
 
 proptest! {
@@ -517,7 +615,8 @@ proptest! {
         check_triangles("random", &raw, &csr, &gpu);
         check_bfs("random", &raw, &gpu, 0);
         check_bfs("random", &raw, &gpu, (n - 1) as u32);
-        check_pagerank("random", &undirected(n, &deduplicated_edges(&edges)), &gpu);
+        check_pagerank("random", &raw, false);
+        check_pagerank("random", &raw, true);
         check_k_truss("random", &raw, &gpu);
     }
 }
