@@ -1,30 +1,48 @@
-//! GPU k-truss decomposition via iterative edge peeling.
+//! GPU k-truss via iterative edge peeling, with Grafeo's CPU semantics.
 //!
-//! For a given k, the k-truss is the maximal subgraph in which every edge
-//! participates in at least k-2 triangles. The algorithm iteratively removes
-//! edges with insufficient triangle support until convergence.
+//! The k-truss is the maximal subgraph in which every edge lies in at least
+//! `k - 2` triangles. Peeling for `k` repeatedly removes the edges with less
+//! support until a pass removes none. The decomposition peels for `k = 3, 4,
+//! ...` on what is left, and an edge removed while peeling for `k` gets truss
+//! number `k - 1`, as Grafeo's CPU `ktruss_decomposition` assigns it (an edge
+//! in no triangle gets 2).
+//!
+//! Both read the simple undirected graph ([`GraphShape::Symmetric`]).
 //!
 //! Two CUDA kernels:
 //! 1. `edge_triangle_support_kernel`: compute per-edge triangle support
-//! 2. `edge_filter_kernel`: remove edges below the threshold
+//! 2. `edge_filter_kernel`: remove edges below the threshold, recording their
+//!    truss number
 
 use std::time::Instant;
 
-use cudarc::driver::PushKernelArg;
+use cudarc::driver::{CudaFunction, CudaSlice, LaunchConfig, PushKernelArg};
 use grafeo_cuda_core::error::CudaError;
 use grafeo_cuda_core::gpu_graph::GpuGraph;
+use grafeo_cuda_core::shape::GraphShape;
 
 use crate::{launch, module_cache};
 
-/// Result of GPU k-truss decomposition.
+/// Result of GPU k-truss extraction for one `k`.
 #[derive(Debug, Clone)]
 pub struct KTrussResult {
-    /// Edges remaining in the k-truss, as (source, target) pairs (0-based indices).
+    /// Edges in the k-truss as `(u, v)` with `u < v`, sorted.
     pub edges: Vec<(u32, u32)>,
     /// The k value used.
     pub k: u32,
-    /// Number of iterations until convergence.
+    /// Number of peeling passes until nothing more was removed.
     pub iterations: u32,
+    /// Wall-clock time.
+    pub time_seconds: f64,
+}
+
+/// Result of the GPU truss decomposition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrussDecomposition {
+    /// `(u, v, truss)` for every edge with `u < v`, in CSR order.
+    pub edges: Vec<(u32, u32, u32)>,
+    /// The largest truss number; 0 for a graph without edges.
+    pub max_truss: u32,
     /// Wall-clock time.
     pub time_seconds: f64,
 }
@@ -32,22 +50,146 @@ pub struct KTrussResult {
 pub(crate) const PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/ptx/k_truss.ptx"));
 static MODULE: module_cache::ModuleCache = module_cache::ModuleCache::new();
 
+const ALGORITHM: &str = "ktruss";
+
+fn check_deadline(deadline: Option<Instant>) -> Result<(), CudaError> {
+    match deadline {
+        Some(deadline) if Instant::now() >= deadline => Err(CudaError::DeadlineExceeded),
+        _ => Ok(()),
+    }
+}
+
+fn check_shape(graph: &GpuGraph) -> Result<(), CudaError> {
+    if graph.shape == GraphShape::Symmetric {
+        Ok(())
+    } else {
+        Err(CudaError::WrongShape {
+            algorithm: ALGORITHM,
+            expected: GraphShape::Symmetric,
+        })
+    }
+}
+
+/// Peeling state on the device: per-entry support, removed mask and truss
+/// number, kept across rounds of the decomposition.
+struct Peeling<'a> {
+    graph: &'a GpuGraph,
+    support_func: CudaFunction,
+    filter_func: CudaFunction,
+    support: CudaSlice<u32>,
+    removed: CudaSlice<u8>,
+    truss: CudaSlice<u32>,
+    removed_count: CudaSlice<u32>,
+    node_config: LaunchConfig,
+    edge_config: LaunchConfig,
+}
+
+impl<'a> Peeling<'a> {
+    /// `graph` must have at least one edge entry (empty grids are rejected).
+    fn new(graph: &'a GpuGraph) -> Result<Self, CudaError> {
+        let funcs = module_cache::get_or_load(
+            &MODULE,
+            graph.stream.context(),
+            PTX,
+            &["edge_triangle_support_kernel", "edge_filter_kernel"],
+        )?;
+        let entries = graph.num_edges as usize;
+        Ok(Self {
+            graph,
+            support_func: funcs[0].clone(),
+            filter_func: funcs[1].clone(),
+            support: graph.stream.alloc_zeros::<u32>(entries)?,
+            removed: graph.stream.alloc_zeros::<u8>(entries)?,
+            truss: graph.stream.alloc_zeros::<u32>(entries)?,
+            removed_count: graph.stream.alloc_zeros::<u32>(1)?,
+            node_config: launch::thread_per_item(graph.num_nodes),
+            edge_config: launch::thread_per_item(graph.num_edges),
+        })
+    }
+
+    /// Peels with `threshold` until a pass removes nothing, labelling removed
+    /// entries `label`. Returns `(passes, entries removed)`.
+    fn peel(
+        &mut self,
+        threshold: u32,
+        label: u32,
+        deadline: Option<Instant>,
+    ) -> Result<(u32, u64), CudaError> {
+        let graph = self.graph;
+        let stream = &graph.stream;
+        let mut passes = 0u32;
+        let mut removed_total = 0u64;
+        loop {
+            check_deadline(deadline)?;
+            stream.memset_zeros(&mut self.support)?;
+            // SAFETY: the CSR was validated on transfer, so every target indexes
+            // offsets; support and removed hold one entry per CSR entry.
+            unsafe {
+                stream
+                    .launch_builder(&self.support_func)
+                    .arg(&graph.offsets)
+                    .arg(&graph.targets)
+                    .arg(&self.removed)
+                    .arg(&graph.num_nodes)
+                    .arg(&mut self.support)
+                    .launch(self.node_config)
+            }
+            .map_err(|e| CudaError::Kernel(format!("support kernel failed: {e}")))?;
+
+            stream.memset_zeros(&mut self.removed_count)?;
+            // SAFETY: support, removed and truss hold num_edges entries;
+            // removed_count one.
+            unsafe {
+                stream
+                    .launch_builder(&self.filter_func)
+                    .arg(&self.support)
+                    .arg(&mut self.removed)
+                    .arg(&mut self.truss)
+                    .arg(&graph.num_edges)
+                    .arg(&threshold)
+                    .arg(&label)
+                    .arg(&mut self.removed_count)
+                    .launch(self.edge_config)
+            }
+            .map_err(|e| CudaError::Kernel(format!("filter kernel failed: {e}")))?;
+
+            passes += 1;
+            let removed_now = stream.clone_dtoh(&self.removed_count)?[0];
+            if removed_now == 0 {
+                return Ok((passes, removed_total));
+            }
+            removed_total += u64::from(removed_now);
+        }
+    }
+
+    /// Host copies of the offsets and targets, to list edges.
+    fn host_csr(&self) -> Result<(Vec<u32>, Vec<u32>), CudaError> {
+        let stream = &self.graph.stream;
+        Ok((
+            stream.clone_dtoh(&self.graph.offsets)?,
+            stream.clone_dtoh(&self.graph.targets)?,
+        ))
+    }
+}
+
 /// Extract the k-truss from the graph.
 ///
-/// Returns all edges that are supported by at least k-2 triangles after
-/// iterative peeling. The graph must use symmetric CSR (undirected).
-///
-/// k must be >= 3 (a 3-truss means every edge is in at least 1 triangle).
-/// Self-loops never belong to a truss: they are peeled in the first round.
-pub fn k_truss(graph: &GpuGraph, k: u32) -> Result<KTrussResult, CudaError> {
+/// Returns all edges supported by at least `k - 2` triangles after iterative
+/// peeling. The graph must be [`GraphShape::Symmetric`]; `k` must be at least
+/// 3. `deadline`, when given, is checked before every peeling pass.
+pub fn k_truss(
+    graph: &GpuGraph,
+    k: u32,
+    deadline: Option<Instant>,
+) -> Result<KTrussResult, CudaError> {
     if k < 3 {
         return Err(CudaError::Kernel(
             "k must be >= 3 for k-truss decomposition".to_string(),
         ));
     }
-
+    check_shape(graph)?;
+    check_deadline(deadline)?;
     let start = Instant::now();
-    let threshold = k - 2;
 
     // No edges, no truss; the driver would also reject the empty grids.
     if graph.num_edges == 0 {
@@ -59,103 +201,76 @@ pub fn k_truss(graph: &GpuGraph, k: u32) -> Result<KTrussResult, CudaError> {
         });
     }
 
-    let ctx = graph.stream.context();
-    let funcs = module_cache::get_or_load(
-        &MODULE,
-        ctx,
-        PTX,
-        &["edge_triangle_support_kernel", "edge_filter_kernel"],
-    )?;
-    let support_func = &funcs[0];
-    let filter_func = &funcs[1];
+    let mut peeling = Peeling::new(graph)?;
+    let (iterations, _) = peeling.peel(k - 2, k - 1, deadline)?;
 
-    let num_edges = graph.num_edges;
-
-    // Per-edge support count and removed mask (on GPU)
-    let mut support = graph.stream.alloc_zeros::<u32>(num_edges as usize)?;
-    let mut removed = graph.stream.alloc_zeros::<u8>(num_edges as usize)?;
-    let mut removed_count = graph.stream.alloc_zeros::<u32>(1)?;
-
-    let node_config = launch::thread_per_item(graph.num_nodes);
-    let edge_config = launch::thread_per_item(num_edges);
-
-    let mut iterations = 0u32;
-
-    loop {
-        // Reset support to 0
-        graph.stream.memset_zeros(&mut support)?;
-
-        // Compute triangle support for each edge
-        // SAFETY: the CSR was validated on transfer, so every target indexes
-        // offsets; support and removed hold one entry per CSR entry.
-        unsafe {
-            graph
-                .stream
-                .launch_builder(support_func)
-                .arg(&graph.offsets)
-                .arg(&graph.targets)
-                .arg(&removed)
-                .arg(&graph.num_nodes)
-                .arg(&mut support)
-                .launch(node_config)
-        }
-        .map_err(|e| CudaError::Kernel(format!("support kernel failed: {e}")))?;
-
-        // Reset removed count
-        graph.stream.memset_zeros(&mut removed_count)?;
-
-        // Filter edges below threshold
-        // SAFETY: support and removed hold num_edges entries; removed_count one.
-        unsafe {
-            graph
-                .stream
-                .launch_builder(filter_func)
-                .arg(&support)
-                .arg(&mut removed)
-                .arg(&num_edges)
-                .arg(&threshold)
-                .arg(&mut removed_count)
-                .launch(edge_config)
-        }
-        .map_err(|e| CudaError::Kernel(format!("filter kernel failed: {e}")))?;
-
-        graph
-            .stream
-            .synchronize()
-            .map_err(|e| CudaError::Kernel(format!("synchronize failed: {e}")))?;
-
-        iterations += 1;
-
-        let count_host = graph.stream.clone_dtoh(&removed_count)?;
-        if count_host[0] == 0 {
-            break;
-        }
-    }
-
-    // Read back the removed mask and targets to build the edge list
-    let removed_host = graph.stream.clone_dtoh(&removed)?;
-    let offsets_host = graph.stream.clone_dtoh(&graph.offsets)?;
-    let targets_host = graph.stream.clone_dtoh(&graph.targets)?;
-
+    let removed = graph.stream.clone_dtoh(&peeling.removed)?;
+    let (offsets, targets) = peeling.host_csr()?;
     let mut edges = Vec::new();
     for u in 0..graph.num_nodes {
-        let u_start = offsets_host[u as usize] as usize;
-        let u_end = offsets_host[u as usize + 1] as usize;
-        for idx in u_start..u_end {
-            let v = targets_host[idx];
+        for idx in offsets[u as usize] as usize..offsets[u as usize + 1] as usize {
+            let v = targets[idx];
             // Only emit each undirected edge once (u < v)
-            if v > u && removed_host[idx] == 0 {
+            if v > u && removed[idx] == 0 {
                 edges.push((u, v));
             }
         }
     }
 
-    let elapsed = start.elapsed().as_secs_f64();
-
     Ok(KTrussResult {
         edges,
         k,
         iterations,
-        time_seconds: elapsed,
+        time_seconds: start.elapsed().as_secs_f64(),
+    })
+}
+
+/// The truss number of every edge.
+///
+/// The graph must be [`GraphShape::Symmetric`]. `deadline`, when given, is
+/// checked before every peeling pass.
+pub fn truss_decomposition(
+    graph: &GpuGraph,
+    deadline: Option<Instant>,
+) -> Result<TrussDecomposition, CudaError> {
+    check_shape(graph)?;
+    check_deadline(deadline)?;
+    let start = Instant::now();
+
+    if graph.num_edges == 0 {
+        return Ok(TrussDecomposition {
+            edges: Vec::new(),
+            max_truss: 0,
+            time_seconds: start.elapsed().as_secs_f64(),
+        });
+    }
+
+    let mut peeling = Peeling::new(graph)?;
+    let mut live = u64::from(graph.num_edges);
+    let mut k = 3u32;
+    while live > 0 {
+        let (_, removed) = peeling.peel(k - 2, k - 1, deadline)?;
+        live -= removed;
+        k += 1;
+    }
+
+    let truss = graph.stream.clone_dtoh(&peeling.truss)?;
+    let (offsets, targets) = peeling.host_csr()?;
+    let mut edges = Vec::with_capacity(graph.num_edges as usize / 2);
+    let mut max_truss = 0;
+    for u in 0..graph.num_nodes {
+        for idx in offsets[u as usize] as usize..offsets[u as usize + 1] as usize {
+            let v = targets[idx];
+            if v > u {
+                edges.push((u, v, truss[idx]));
+                max_truss = max_truss.max(truss[idx]);
+            }
+        }
+    }
+
+    Ok(TrussDecomposition {
+        edges,
+        max_truss,
+        time_seconds: start.elapsed().as_secs_f64(),
     })
 }

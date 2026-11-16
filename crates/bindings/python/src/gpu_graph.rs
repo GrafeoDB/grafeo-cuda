@@ -77,7 +77,7 @@ impl PyGpuGraph {
     /// Returns:
     ///     dict with keys 'total_triangles' (int) and 'time_seconds' (float).
     fn triangle_count<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let result = triangle_counting::triangle_count(&self.inner)
+        let result = triangle_counting::triangle_count(&self.inner, None)
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
 
         let dict = PyDict::new(py);
@@ -144,7 +144,7 @@ impl PyGpuGraph {
     ///     dict with keys 'edges' (list[tuple[int,int]]), 'k' (int),
     ///     'iterations' (int), 'time_seconds' (float).
     fn k_truss<'py>(&self, py: Python<'py>, k: u32) -> PyResult<Bound<'py, PyDict>> {
-        let result = k_truss::k_truss(&self.inner, k)
+        let result = k_truss::k_truss(&self.inner, k, None)
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
 
         let dict = PyDict::new(py);

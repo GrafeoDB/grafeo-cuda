@@ -56,7 +56,7 @@ fn create_gpu_graph(offsets: &[u32], targets: &[u32]) -> GpuGraph {
 fn test_triangle_count_k4() {
     let (offsets, targets) = k4_csr();
     let graph = create_gpu_graph(&offsets, &targets);
-    let result = triangle_counting::triangle_count(&graph).expect("triangle_count failed");
+    let result = triangle_counting::triangle_count(&graph, None).expect("triangle_count failed");
     assert_eq!(result.total_triangles, 4, "K4 has exactly 4 triangles");
 }
 
@@ -65,7 +65,7 @@ fn test_triangle_count_k4() {
 fn test_triangle_count_path() {
     let (offsets, targets) = path5_csr();
     let graph = create_gpu_graph(&offsets, &targets);
-    let result = triangle_counting::triangle_count(&graph).expect("triangle_count failed");
+    let result = triangle_counting::triangle_count(&graph, None).expect("triangle_count failed");
     assert_eq!(result.total_triangles, 0, "Path graph has no triangles");
 }
 
@@ -127,7 +127,7 @@ fn test_empty_graph() {
     assert_eq!((graph.num_nodes, graph.num_edges), (0, 0));
 
     assert_eq!(
-        triangle_counting::triangle_count(&graph)
+        triangle_counting::triangle_count(&graph, None)
             .unwrap()
             .total_triangles,
         0
@@ -142,7 +142,7 @@ fn test_empty_graph() {
     assert_eq!(ranks.ranks, Vec::<f64>::new());
     assert!(ranks.converged);
     assert_eq!(
-        k_truss::k_truss(&graph, 3).unwrap().edges,
+        k_truss::k_truss(&graph, 3, None).unwrap().edges,
         Vec::<(u32, u32)>::new()
     );
     assert!(matches!(bfs::bfs(&graph, 0), Err(CudaError::Kernel(_))));
@@ -154,7 +154,7 @@ fn test_edgeless_graph() {
     let graph = create_gpu_graph(&[0, 0, 0, 0], &[]);
 
     assert_eq!(
-        triangle_counting::triangle_count(&graph)
+        triangle_counting::triangle_count(&graph, None)
             .unwrap()
             .total_triangles,
         0
@@ -166,7 +166,7 @@ fn test_edgeless_graph() {
         0
     );
     assert_eq!(
-        k_truss::k_truss(&graph, 3).unwrap().edges,
+        k_truss::k_truss(&graph, 3, None).unwrap().edges,
         Vec::<(u32, u32)>::new()
     );
 
@@ -269,7 +269,7 @@ fn test_argument_errors() {
     let graph = create_gpu_graph(&offsets, &targets);
     assert!(matches!(bfs::bfs(&graph, 4), Err(CudaError::Kernel(_))));
     assert!(matches!(
-        k_truss::k_truss(&graph, 2),
+        k_truss::k_truss(&graph, 2, None),
         Err(CudaError::Kernel(_))
     ));
 }

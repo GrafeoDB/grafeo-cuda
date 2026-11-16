@@ -12,6 +12,7 @@ use std::time::Instant;
 use cudarc::driver::{LaunchConfig, PushKernelArg};
 use grafeo_cuda_core::error::CudaError;
 use grafeo_cuda_core::gpu_graph::GpuGraph;
+use grafeo_cuda_core::shape::GraphShape;
 
 use crate::{launch, module_cache};
 
@@ -35,9 +36,23 @@ static MODULE_ORIENTED: module_cache::ModuleCache = module_cache::ModuleCache::n
 /// 2. Prefix sum to get global edge-to-warp mapping
 /// 3. One warp per forward edge, cooperative intersection
 ///
-/// The graph must be a symmetric CSR with sorted neighbor lists, as built by
-/// `export_to_csr(store, true)` or `from_edge_pairs(edges, n, true)`.
-pub fn triangle_count(graph: &GpuGraph) -> Result<TriangleCountResult, CudaError> {
+/// The graph must be the simple undirected graph ([`GraphShape::Symmetric`]),
+/// as built by `export_simple_undirected` or `from_edge_pairs(edges, n, true)`;
+/// another shape fails with [`CudaError::WrongShape`]. The count is one kernel
+/// run, so `deadline`, when given, is checked once before it starts.
+pub fn triangle_count(
+    graph: &GpuGraph,
+    deadline: Option<Instant>,
+) -> Result<TriangleCountResult, CudaError> {
+    if graph.shape != GraphShape::Symmetric {
+        return Err(CudaError::WrongShape {
+            algorithm: "total_triangles",
+            expected: GraphShape::Symmetric,
+        });
+    }
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(CudaError::DeadlineExceeded);
+    }
     let start = Instant::now();
 
     // Nothing to launch, and the driver rejects empty grids.

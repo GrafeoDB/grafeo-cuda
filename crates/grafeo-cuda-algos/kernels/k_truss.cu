@@ -104,14 +104,18 @@ extern "C" __global__ void edge_triangle_support_kernel(
 }
 
 /**
- * Mark edges with support below threshold as removed.
- * Returns count of newly removed edges via atomic counter.
+ * Mark edges with support below threshold as removed, recording `label` as the
+ * truss number of each edge removed now (k - 1 while peeling for k).
+ * Returns count of newly removed edges via atomic counter (an integer count,
+ * the same whatever order the threads add in).
  */
 extern "C" __global__ void edge_filter_kernel(
     const unsigned int* __restrict__ support,
     unsigned char* __restrict__ removed,
+    unsigned int* __restrict__ truss,
     unsigned int num_edges,
     unsigned int threshold,
+    unsigned int label,
     unsigned int* __restrict__ removed_count
 ) {
     unsigned int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -119,6 +123,7 @@ extern "C" __global__ void edge_filter_kernel(
 
     if (!removed[idx] && support[idx] < threshold) {
         removed[idx] = 1;
+        truss[idx] = label;
         atomicAdd(removed_count, 1);
     }
 }

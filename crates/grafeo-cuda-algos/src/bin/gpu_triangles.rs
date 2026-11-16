@@ -112,14 +112,15 @@ fn run_symmetric(args: &Args, device: &GpuDevice) {
 
     // Warmup
     for _ in 0..args.warmup {
-        let _ = triangle_counting::triangle_count(&gpu_graph);
+        let _ = triangle_counting::triangle_count(&gpu_graph, None);
     }
 
     let mut times = Vec::with_capacity(args.runs);
     let mut last_count = 0u64;
 
     for _ in 0..args.runs {
-        let result = triangle_counting::triangle_count(&gpu_graph).expect("triangle_count failed");
+        let result =
+            triangle_counting::triangle_count(&gpu_graph, None).expect("triangle_count failed");
         times.push(result.time_seconds);
         last_count = result.total_triangles;
     }

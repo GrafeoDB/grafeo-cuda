@@ -243,7 +243,7 @@ fn index_of<Id: std::hash::Hash + Eq>(ids: Vec<Id>) -> HashMap<Id, u32> {
 fn check_triangles(name: &str, cpu_store: &Db, csr: &CsrArrays, gpu: &GpuGraph) {
     let snap = cpu_store.snap();
     let cpu = algorithms::total_triangles(snap.store(), snap.view()).unwrap();
-    let edge_parallel = triangle_counting::triangle_count(gpu).unwrap();
+    let edge_parallel = triangle_counting::triangle_count(gpu, None).unwrap();
     assert_eq!(edge_parallel.total_triangles, cpu, "{name}: triangle_count");
 
     // Same graph through the degree-oriented builder and kernel.
@@ -354,7 +354,7 @@ fn check_k_truss(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
                 (u.min(v), u.max(v))
             })
             .collect();
-        let result = k_truss::k_truss(gpu, k).unwrap();
+        let result = k_truss::k_truss(gpu, k, None).unwrap();
         let gpu_edges: BTreeSet<(u32, u32)> = result.edges.iter().copied().collect();
         assert_eq!(
             result.edges.len(),
@@ -362,6 +362,50 @@ fn check_k_truss(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
             "{name}: duplicate edges"
         );
         assert_eq!(gpu_edges, cpu, "{name}: {k}-truss");
+    }
+}
+
+/// GPU truss decomposition against Grafeo's CPU `ktruss_decomposition`, then
+/// every k-truss from 3 to one past the largest against `KTrussResult::k_truss`.
+fn check_truss_decomposition(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
+    let ids = cpu_store.node_ids();
+    let snap = cpu_store.snap();
+    let cpu = algorithms::ktruss_decomposition(snap.store(), snap.view()).unwrap();
+    let result = k_truss::truss_decomposition(gpu, None).unwrap();
+    assert_eq!(
+        result.max_truss as usize, cpu.max_truss,
+        "{name}: max truss"
+    );
+    assert_eq!(
+        result.edges.len(),
+        cpu.truss_numbers.len(),
+        "{name}: edge count"
+    );
+    for &(u, v, truss) in &result.edges {
+        assert!(u < v, "{name}: edge ({u}, {v}) not ordered");
+        let (a, b) = (ids[u as usize], ids[v as usize]);
+        let pair = (a.min(b), a.max(b));
+        assert_eq!(
+            truss as usize, cpu.truss_numbers[&pair],
+            "{name}: truss number of {pair:?}"
+        );
+    }
+    let index = index_of(ids);
+    for k in 3..=result.max_truss + 1 {
+        let expected: BTreeSet<(u32, u32)> = cpu
+            .k_truss(k as usize)
+            .into_iter()
+            .map(|(a, b)| {
+                let (u, v) = (index[&a], index[&b]);
+                (u.min(v), u.max(v))
+            })
+            .collect();
+        let gpu_edges: BTreeSet<(u32, u32)> = k_truss::k_truss(gpu, k, None)
+            .unwrap()
+            .edges
+            .into_iter()
+            .collect();
+        assert_eq!(gpu_edges, expected, "{name}: {k}-truss");
     }
 }
 
@@ -374,7 +418,7 @@ fn test_triangles_k4_cpu_vs_gpu() {
     let (_, gpu) = upload(&store, &device());
     let snap = store.snap();
     let cpu_count = algorithms::total_triangles(snap.store(), snap.view()).unwrap();
-    let gpu_result = triangle_counting::triangle_count(&gpu).unwrap();
+    let gpu_result = triangle_counting::triangle_count(&gpu, None).unwrap();
     assert_eq!(cpu_count, 4);
     assert_eq!(gpu_result.total_triangles, cpu_count);
 }
@@ -386,7 +430,7 @@ fn test_triangles_k5_cpu_vs_gpu() {
     let (_, gpu) = upload(&store, &device());
     let snap = store.snap();
     let cpu_count = algorithms::total_triangles(snap.store(), snap.view()).unwrap();
-    let gpu_result = triangle_counting::triangle_count(&gpu).unwrap();
+    let gpu_result = triangle_counting::triangle_count(&gpu, None).unwrap();
     assert_eq!(cpu_count, 10);
     assert_eq!(gpu_result.total_triangles, cpu_count);
 }
@@ -482,9 +526,9 @@ fn pagerank_stops_at_deadline_between_iterations() {
 fn test_ktruss_k5_cpu_vs_gpu() {
     let store = create_complete(5);
     let (_, gpu) = upload(&store, &device());
-    assert_eq!(k_truss::k_truss(&gpu, 5).unwrap().edges.len(), 10);
+    assert_eq!(k_truss::k_truss(&gpu, 5, None).unwrap().edges.len(), 10);
     assert_eq!(
-        k_truss::k_truss(&gpu, 6).unwrap().edges,
+        k_truss::k_truss(&gpu, 6, None).unwrap().edges,
         Vec::<(u32, u32)>::new()
     );
     check_k_truss("K5", &store, &gpu);
@@ -551,6 +595,80 @@ fn k_truss_matches_cpu_on_catalog() {
     }
 }
 
+#[test]
+#[ignore = "needs a CUDA device"]
+fn truss_decomposition_matches_cpu_on_catalog() {
+    let device = device();
+    for (name, store) in catalog() {
+        let (_, gpu) = upload(&store, &device);
+        check_truss_decomposition(name, &store, &gpu);
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn truss_decomposition_matches_cpu_on_messy_graphs() {
+    let device = device();
+    for self_loops in [false, true] {
+        for parallel_edges in [false, true] {
+            for detach in [false, true] {
+                let store = messy(self_loops, parallel_edges, detach);
+                let (csr, gpu) = upload(&store, &device);
+                let name = format!("messy {self_loops} {parallel_edges} {detach}");
+                check_truss_decomposition(&name, &store, &gpu);
+                check_triangles(&name, &store, &csr, &gpu);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn truss_of_graph_without_edges() {
+    let (_, gpu) = upload(&undirected(5, &[]), &device());
+    let result = k_truss::truss_decomposition(&gpu, None).unwrap();
+    assert_eq!(result.edges, Vec::<(u32, u32, u32)>::new());
+    assert_eq!(result.max_truss, 0);
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn triangle_and_truss_refuse_directed_shape() {
+    let gpu = upload_directed(&random_graph(10, 30, 3));
+    assert!(matches!(
+        triangle_counting::triangle_count(&gpu, None),
+        Err(CudaError::WrongShape {
+            algorithm: "total_triangles",
+            ..
+        })
+    ));
+    assert!(matches!(
+        k_truss::k_truss(&gpu, 3, None),
+        Err(CudaError::WrongShape {
+            algorithm: "ktruss",
+            ..
+        })
+    ));
+    assert!(matches!(
+        k_truss::truss_decomposition(&gpu, None),
+        Err(CudaError::WrongShape {
+            algorithm: "ktruss",
+            ..
+        })
+    ));
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn truss_past_deadline_fails() {
+    let (_, gpu) = upload(&create_complete(7), &device());
+    let past = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    assert!(matches!(
+        k_truss::truss_decomposition(&gpu, Some(past)),
+        Err(CudaError::DeadlineExceeded)
+    ));
+}
+
 // ---- export edge cases end to end ----
 
 /// GPU results on a graph with self-loops, parallel edges and a node deleted
@@ -575,6 +693,7 @@ fn messy_graph_matches_cpu() {
     check_pagerank("messy", &store, true);
     check_pagerank("messy", &store, false);
     check_k_truss("messy", &store, &gpu);
+    check_truss_decomposition("messy", &store, &gpu);
 }
 
 #[test]
@@ -618,5 +737,6 @@ proptest! {
         check_pagerank("random", &raw, false);
         check_pagerank("random", &raw, true);
         check_k_truss("random", &raw, &gpu);
+        check_truss_decomposition("random", &raw, &gpu);
     }
 }
