@@ -4,20 +4,24 @@ GPU-accelerated graph algorithms for the [Grafeo](https://github.com/GrafeoDB/gr
 
 ## Overview
 
-This crate provides CUDA-accelerated implementations of graph algorithms
-(triangle counting, BFS, PageRank, k-truss) that operate on Grafeo's graph
-data. It lives in a separate repository to keep GPU dependencies out of the
-core Grafeo project.
+Ten graph algorithms on the GPU, from PageRank to Louvain, called from Rust or
+Python on data read from Grafeo. Their answers are tested against Grafeo's own
+CPU algorithms; see [Algorithms](#algorithms) for what is exact. The project has
+its own repository to keep GPU dependencies out of Grafeo.
+
+Grafeo itself does not use the GPU yet: `db.algorithms` and `CALL` run on the
+CPU, and grafeo-cuda is called directly. A hook that lets Grafeo do so is
+planned for Grafeo 0.6.7.
 
 **Supported hardware**: NVIDIA GPUs with Compute Capability 7.0+ (RTX 20xx and newer).
 
 ## Architecture
 
 ```
-Grafeo (LpgStore) -> CSR export -> GPU transfer -> CUDA kernel -> Results
+Grafeo (snapshot) -> CSR export -> GPU transfer -> CUDA kernel -> Results
 ```
 
-Grafeo's `GraphStore` is exported to CSR (Compressed Sparse Row) format,
+A Grafeo snapshot is exported to CSR (Compressed Sparse Row) format,
 transferred to GPU memory via cudarc, and processed by CUDA kernels shipped as
 PTX, which the NVIDIA driver compiles for the GPU at load time. Results are
 transferred back to host memory.
@@ -98,29 +102,67 @@ Tests that need a GPU are marked `#[ignore = "needs a CUDA device"]`. The GPU
 correctness tests compare each algorithm with Grafeo's CPU implementation on the
 same graph.
 
+### Usage (Python)
+
+```bash
+uv add grafeo-cuda      # or: pip install grafeo-cuda
+python -m grafeo_cuda   # says whether GPU acceleration works here, and why not
+```
+
+Read the graph with two queries, run the algorithm, and map the answers back to
+Grafeo's node ids:
+
+```python
+import grafeo
+from grafeo_cuda import GpuDevice, GpuGraph
+
+db = grafeo.GrafeoDB("graph.grafeo")
+
+ids = [row["id"] for row in db.execute("MATCH (n) RETURN id(n) AS id ORDER BY id")]
+index = {node: i for i, node in enumerate(ids)}
+edges = list(db.execute("MATCH (a)-[e]->(b) RETURN id(a) AS source, id(b) AS target"))
+
+graph = GpuGraph.from_edges(
+    [index[row["source"]] for row in edges],
+    [index[row["target"]] for row in edges],
+    len(ids),
+    GpuDevice(0),
+    directed=True,
+)
+ranks = dict(zip(ids, graph.pagerank()["ranks"]))
+```
+
+`directed=True` keeps every edge, as Grafeo's directed algorithms read the graph.
+Without it, the graph is the simple undirected one: duplicates and self-loops are
+dropped. The [table](#algorithms) says which one an algorithm needs.
+`GpuGraph.from_csr` takes ready CSR arrays.
+
 ### Usage (Rust)
 
 ```rust
+use grafeo_cuda_algos::{community, pagerank};
+use grafeo_cuda_core::{GpuDevice, GpuGraph, export_directed_multigraph};
 use grafeo_engine::GrafeoDB;
-use grafeo_cuda_core::{GpuDevice, GpuGraph};
-use grafeo_cuda_algos::{triangle_counting, pagerank, bfs};
 
 let db = GrafeoDB::new_in_memory();
-db.import_tsv("graph.tsv", "E", true).unwrap();
+db.import_tsv("graph.tsv", "E", true)?;
+let snapshot = db.snapshot()?;
 
-let device = GpuDevice::new(0)?;
-let gpu = GpuGraph::from_grafeo(&db, &device)?;
+let csr = export_directed_multigraph(snapshot.store(), snapshot.view())?;
+let gpu = GpuGraph::from_csr_arrays(csr, &GpuDevice::new(0)?)?;
 
-let triangles = triangle_counting::triangle_count(&gpu)?;
-let ranks = pagerank::pagerank(&gpu, 0.85, 20, 1e-6)?;
-let distances = bfs::bfs(&gpu, 0)?;
+let ranks = pagerank::pagerank(&gpu, 0.85, 100, 1e-6, None)?.ranks;
+let communities = community::louvain(&gpu, 1.0, None)?.communities;
 
-// Results are indexed by CSR position: index i is node_ids()[i].
-let node_ids = db.graph_store().node_ids();
+// Results are indexed by CSR position: index i is node_ids[i].
+let node_ids = snapshot.store().node_ids(snapshot.view())?;
 ```
 
-`GpuGraph::from_grafeo` exports the graph as undirected (symmetric) CSR. Parallel
-edges count once and edges to deleted nodes are dropped.
+The last argument is a deadline (`Option<Instant>`). `export_simple_undirected`,
+or `GpuGraph::from_grafeo(&db, &device)` in one step, builds the undirected graph.
+
+The `grafeo-cuda` crate has `GpuAccelerator`, which keeps graphs on the GPU within
+a memory budget and runs the algorithms by Grafeo's names and arguments.
 
 ### Benchmark Binaries
 
@@ -141,8 +183,8 @@ cargo run --release --bin gpu-ktruss -- --dataset graph.tsv --k 4 --save
 ### Accelerator benchmark
 
 `grafeo-cuda-bench` loads each dataset into an in-memory Grafeo database and
-compares the accelerator with Grafeo's CPU algorithms (directed and undirected
-PageRank, total triangles, truss decomposition):
+compares the accelerator with Grafeo's CPU algorithms. Betweenness takes time
+quadratic in the nodes, so it runs only with `--algorithm betweenness`:
 
 ```bash
 cargo run --release -p grafeo-cuda-bench -- --dataset graph.tsv --budget-gb 16 --runs 3
@@ -154,26 +196,9 @@ cargo run --release -p grafeo-cuda-bench -- --dataset graph.tsv --budget-gb 16 -
   what repeated calls on unchanged data cost.
 
 Each result (CPU time, cold and warm GPU time, speedups, and whether the GPU
-result equals the CPU's) goes to `results/raw/accel_<algorithm>_<dataset>.json`.
+result equals the CPU's, or both modularities for communities) goes to `results/raw/accel_<algorithm>_<dataset>.json`.
 `--budget-gb 16` caps the GPU memory budget to stand for a 16 GB card on a
 larger one; `--cpu-runs 0` skips the CPU for graphs where it would take too long.
-
-### Usage (Python)
-
-```bash
-python -m grafeo_cuda   # says whether GPU acceleration works here, and why not
-```
-
-```python
-from grafeo_cuda import GpuDevice, GpuGraph
-
-device = GpuDevice(0)
-gpu = GpuGraph.from_csr(offsets, targets, device)
-
-result = gpu.triangle_count()
-print(f"Triangles: {result['total_triangles']}")
-print(f"GPU time: {result['time_seconds']:.4f}s")
-```
 
 ## Crate Structure
 
@@ -188,14 +213,28 @@ print(f"GPU time: {result['time_seconds']:.4f}s")
 
 ## Algorithms
 
-| Algorithm | Status | Kernel | Benchmark Binary |
-| --------- | ------ | ------ | ---------------- |
-| Triangle Counting | Implemented | `triangle_counting.cu` | `gpu-triangles` |
-| PageRank | Implemented | `pagerank.cu` | `gpu-pagerank` |
-| BFS | Implemented | `bfs.cu` | `gpu-bfs` |
-| K-Truss | Implemented | `k_truss.cu` | `gpu-ktruss` |
+| Algorithm | Python (`GpuGraph`) | Graph | Compared with Grafeo's CPU |
+| --------- | ------------------- | ----- | -------------------------- |
+| PageRank | `pagerank()` | either | within 1e-12 |
+| Triangle count | `triangle_count()` | undirected | equal |
+| Clustering coefficients | `clustering_coefficient()` | undirected | equal, to the last bit |
+| K-truss | `truss_decomposition()`, `k_truss(k)` | undirected | equal |
+| K-core | `core_numbers()` | undirected | equal |
+| Connected components | `connected_components()` | undirected | equal, same numbers |
+| BFS distances | `bfs(source)` | either | equal |
+| Betweenness centrality | `betweenness_centrality()` | directed | within 1e-9 |
+| Louvain | `louvain()` | directed | can differ |
+| Label propagation | `label_propagation()` | directed | can differ |
 
-Kernel files are in `crates/grafeo-cuda-algos/kernels/`.
+Every algorithm gives the same answer on every run, to the last bit.
+
+**Communities can differ.** The CPU moves one node at a time; the GPU moves many
+that are not neighbours at once. Both follow the same rules, but the order leads
+to other communities. On the test graphs Louvain reaches at least 95% of the
+CPU's modularity, and up to 4,096 edges it gives the CPU's own communities.
+`GpuAccelerator::supports` reports both as `OptIn`.
+
+Kernel sources are in `crates/grafeo-cuda-algos/kernels/`.
 
 ## License
 
