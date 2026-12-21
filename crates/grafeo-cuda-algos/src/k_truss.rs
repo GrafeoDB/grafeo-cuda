@@ -7,7 +7,7 @@
 //! number `k - 1`, as Grafeo's CPU `ktruss_decomposition` assigns it (an edge
 //! in no triangle gets 2).
 //!
-//! Both read the simple undirected graph ([`GraphShape::Symmetric`]).
+//! Both read the simple undirected graph ([`GraphShape::Symmetric`](grafeo_cuda_core::shape::GraphShape::Symmetric)).
 //!
 //! Two CUDA kernels:
 //! 1. `edge_triangle_support_kernel`: compute per-edge triangle support
@@ -19,7 +19,6 @@ use std::time::Instant;
 use cudarc::driver::{CudaFunction, CudaSlice, LaunchConfig, PushKernelArg};
 use grafeo_cuda_core::error::CudaError;
 use grafeo_cuda_core::gpu_graph::GpuGraph;
-use grafeo_cuda_core::shape::GraphShape;
 
 use crate::{launch, module_cache};
 
@@ -51,24 +50,6 @@ pub(crate) const PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/ptx/k_truss
 static MODULE: module_cache::ModuleCache = module_cache::ModuleCache::new();
 
 const ALGORITHM: &str = "ktruss";
-
-fn check_deadline(deadline: Option<Instant>) -> Result<(), CudaError> {
-    match deadline {
-        Some(deadline) if Instant::now() >= deadline => Err(CudaError::DeadlineExceeded),
-        _ => Ok(()),
-    }
-}
-
-fn check_shape(graph: &GpuGraph) -> Result<(), CudaError> {
-    if graph.shape == GraphShape::Symmetric {
-        Ok(())
-    } else {
-        Err(CudaError::WrongShape {
-            algorithm: ALGORITHM,
-            expected: GraphShape::Symmetric,
-        })
-    }
-}
 
 /// Peeling state on the device: per-entry support, removed mask and truss
 /// number, kept across rounds of the decomposition.
@@ -120,7 +101,7 @@ impl<'a> Peeling<'a> {
         let mut passes = 0u32;
         let mut removed_total = 0u64;
         loop {
-            check_deadline(deadline)?;
+            launch::check_deadline(deadline)?;
             stream.memset_zeros(&mut self.support)?;
             // SAFETY: the CSR was validated on transfer, so every target indexes
             // offsets; support and removed hold one entry per CSR entry.
@@ -175,7 +156,7 @@ impl<'a> Peeling<'a> {
 /// Extract the k-truss from the graph.
 ///
 /// Returns all edges supported by at least `k - 2` triangles after iterative
-/// peeling. The graph must be [`GraphShape::Symmetric`]; `k` must be at least
+/// peeling. The graph must be [`GraphShape::Symmetric`](grafeo_cuda_core::shape::GraphShape::Symmetric); `k` must be at least
 /// 3. `deadline`, when given, is checked before every peeling pass.
 pub fn k_truss(
     graph: &GpuGraph,
@@ -187,8 +168,8 @@ pub fn k_truss(
             "k must be >= 3 for k-truss decomposition".to_string(),
         ));
     }
-    check_shape(graph)?;
-    check_deadline(deadline)?;
+    launch::require_symmetric(graph, ALGORITHM)?;
+    launch::check_deadline(deadline)?;
     let start = Instant::now();
 
     // No edges, no truss; the driver would also reject the empty grids.
@@ -227,14 +208,14 @@ pub fn k_truss(
 
 /// The truss number of every edge.
 ///
-/// The graph must be [`GraphShape::Symmetric`]. `deadline`, when given, is
+/// The graph must be [`GraphShape::Symmetric`](grafeo_cuda_core::shape::GraphShape::Symmetric). `deadline`, when given, is
 /// checked before every peeling pass.
 pub fn truss_decomposition(
     graph: &GpuGraph,
     deadline: Option<Instant>,
 ) -> Result<TrussDecomposition, CudaError> {
-    check_shape(graph)?;
-    check_deadline(deadline)?;
+    launch::require_symmetric(graph, ALGORITHM)?;
+    launch::check_deadline(deadline)?;
     let start = Instant::now();
 
     if graph.num_edges == 0 {

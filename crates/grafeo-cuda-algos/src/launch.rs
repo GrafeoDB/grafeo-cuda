@@ -1,7 +1,12 @@
-//! Launch configurations shared by the algorithm modules.
+//! Launch configurations and checks shared by the algorithm modules.
 
-use cudarc::driver::LaunchConfig;
+use std::collections::HashMap;
+use std::time::Instant;
+
+use cudarc::driver::{DriverError, LaunchConfig};
 use grafeo_cuda_core::error::CudaError;
+use grafeo_cuda_core::gpu_graph::GpuGraph;
+use grafeo_cuda_core::shape::GraphShape;
 
 /// Threads per block for every kernel in this crate.
 pub(crate) const THREADS_PER_BLOCK: u32 = 256;
@@ -40,9 +45,60 @@ pub(crate) fn warp_per_item(items: u32) -> Result<LaunchConfig, CudaError> {
     })
 }
 
+/// Fails once `deadline` has passed.
+pub(crate) fn check_deadline(deadline: Option<Instant>) -> Result<(), CudaError> {
+    match deadline {
+        Some(deadline) if Instant::now() >= deadline => Err(CudaError::DeadlineExceeded),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a graph that is not the simple undirected one.
+pub(crate) fn require_symmetric(
+    graph: &GpuGraph,
+    algorithm: &'static str,
+) -> Result<(), CudaError> {
+    if graph.shape == GraphShape::Symmetric {
+        Ok(())
+    } else {
+        Err(CudaError::WrongShape {
+            algorithm,
+            expected: GraphShape::Symmetric,
+        })
+    }
+}
+
+/// Names the kernel in a failed launch.
+pub(crate) fn kernel_error(kernel: &str) -> impl FnOnce(DriverError) -> CudaError + '_ {
+    move |e| CudaError::Kernel(format!("{kernel} failed: {e}"))
+}
+
+/// Numbers groups 0, 1, 2, ... in the order of their first node, as Grafeo's
+/// CPU algorithms do. Returns each node's number and how many there are.
+pub(crate) fn number_by_first_node(groups: &[u32]) -> (Vec<u64>, u64) {
+    let mut numbers = HashMap::new();
+    let numbered = groups
+        .iter()
+        .map(|&group| {
+            let next = numbers.len() as u64;
+            *numbers.entry(group).or_insert(next)
+        })
+        .collect();
+    (numbered, numbers.len() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_are_numbered_by_their_first_node() {
+        assert_eq!(
+            number_by_first_node(&[7, 2, 7, 0, 2]),
+            (vec![0, 1, 0, 2, 1], 3)
+        );
+        assert_eq!(number_by_first_node(&[]), (vec![], 0));
+    }
 
     #[test]
     fn thread_per_item_rounds_up_to_whole_blocks() {

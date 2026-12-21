@@ -90,7 +90,9 @@ impl Db {
 }
 use proptest::prelude::*;
 
-use grafeo_cuda_algos::{bfs, k_truss, pagerank, triangle_counting};
+use grafeo_cuda_algos::{
+    bfs, clustering, components, k_core, k_truss, pagerank, triangle_counting,
+};
 use grafeo_cuda_core::{
     CsrArrays, CudaError, GpuDevice, GpuGraph, export_directed_multigraph,
     export_simple_undirected, from_edge_pairs, from_edge_pairs_oriented,
@@ -409,6 +411,69 @@ fn check_truss_decomposition(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
     }
 }
 
+/// GPU triangles per node and coefficients against the CPU's, bit for bit.
+fn check_clustering(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
+    let ids = cpu_store.node_ids();
+    let snap = cpu_store.snap();
+    let cpu = algorithms::clustering_coefficient(snap.store(), snap.view()).unwrap();
+    let result = clustering::clustering_coefficient(gpu, None).unwrap();
+    let counts: Vec<u64> = ids.iter().map(|id| cpu.triangle_counts[id]).collect();
+    let bits: Vec<u64> = ids
+        .iter()
+        .map(|id| cpu.coefficients[id].to_bits())
+        .collect();
+    assert_eq!(result.triangle_counts, counts, "{name}: triangles per node");
+    assert_eq!(
+        result
+            .coefficients
+            .iter()
+            .map(|c| c.to_bits())
+            .collect::<Vec<_>>(),
+        bits,
+        "{name}: coefficients"
+    );
+    assert_eq!(result.total_triangles, cpu.total_triangles, "{name}: total");
+    assert_eq!(
+        result.global_coefficient.to_bits(),
+        cpu.global_coefficient.to_bits(),
+        "{name}: global coefficient"
+    );
+}
+
+fn check_k_core(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
+    let snap = cpu_store.snap();
+    let cpu = algorithms::kcore_decomposition(snap.store(), snap.view()).unwrap();
+    let result = k_core::core_numbers(gpu, None).unwrap();
+    let expected: Vec<u32> = cpu_store
+        .node_ids()
+        .iter()
+        .map(|id| cpu.core_numbers[id] as u32)
+        .collect();
+    assert_eq!(result.core_numbers, expected, "{name}: core numbers");
+    assert_eq!(result.max_core as usize, cpu.max_core, "{name}: max core");
+}
+
+fn check_components(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
+    let snap = cpu_store.snap();
+    let cpu = algorithms::connected_components(snap.store(), snap.view()).unwrap();
+    let result = components::connected_components(gpu, None).unwrap();
+    let expected: Vec<u64> = cpu_store.node_ids().iter().map(|id| cpu[id]).collect();
+    assert_eq!(result.components, expected, "{name}: components");
+    let distinct: BTreeSet<u64> = expected.into_iter().collect();
+    assert_eq!(
+        result.count,
+        distinct.len() as u64,
+        "{name}: component count"
+    );
+}
+
+/// The three algorithms above, which all read the simple undirected graph.
+fn check_structure(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
+    check_clustering(name, cpu_store, gpu);
+    check_k_core(name, cpu_store, gpu);
+    check_components(name, cpu_store, gpu);
+}
+
 // ---- existing spot checks ----
 
 #[test]
@@ -669,6 +734,136 @@ fn truss_past_deadline_fails() {
     ));
 }
 
+// ---- clustering, k-core and components ----
+
+fn symmetric_gpu(pairs: &[(u32, u32)], nodes: u32) -> GpuGraph {
+    GpuGraph::from_csr_arrays(from_edge_pairs(pairs, nodes, true), &device()).unwrap()
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn structure_matches_cpu_on_catalog() {
+    let device = device();
+    for (name, store) in catalog() {
+        let (_, gpu) = upload(&store, &device);
+        check_structure(name, &store, &gpu);
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn structure_matches_cpu_on_messy_graphs() {
+    let device = device();
+    for detach in [false, true] {
+        let store = messy(true, true, detach);
+        let (_, gpu) = upload(&store, &device);
+        check_structure("messy", &store, &gpu);
+    }
+}
+
+/// Sparse enough for many components, dense enough for cores and triangles.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn structure_matches_cpu_on_larger_random_graphs() {
+    let device = device();
+    for (nodes, edges, seed) in [(3_000u32, 1_800usize, 11u64), (400, 6_000, 12)] {
+        let csr = random_graph(nodes, edges, seed);
+        let pairs: Vec<(usize, usize)> = (0..nodes as usize)
+            .flat_map(|u| {
+                let range = csr.offsets[u] as usize..csr.offsets[u + 1] as usize;
+                csr.targets[range].iter().map(move |&v| (u, v as usize))
+            })
+            .collect();
+        let store = directed_db(nodes as usize, &pairs);
+        let (_, gpu) = upload(&store, &device);
+        check_structure(&format!("random {nodes}"), &store, &gpu);
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn structure_of_a_hub_with_100_000_leaves() {
+    let leaves = 100_000u32;
+    let pairs: Vec<(u32, u32)> = (1..=leaves).map(|leaf| (0, leaf)).collect();
+    let gpu = symmetric_gpu(&pairs, leaves + 1);
+    let clustering = clustering::clustering_coefficient(&gpu, None).unwrap();
+    assert_eq!(clustering.total_triangles, 0);
+    assert!(clustering.coefficients.iter().all(|&c| c == 0.0));
+    let cores = k_core::core_numbers(&gpu, None).unwrap();
+    assert_eq!(cores.max_core, 1);
+    assert!(cores.core_numbers.iter().all(|&core| core == 1));
+    let components = components::connected_components(&gpu, None).unwrap();
+    assert_eq!(components.count, 1);
+}
+
+/// Two long paths: peeling takes 50,000 rounds, components take none.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn structure_of_paths_of_100_000_nodes() {
+    let half = 100_000u32;
+    let pairs: Vec<(u32, u32)> = (1..2 * half)
+        .filter(|&v| v != half)
+        .map(|v| (v - 1, v))
+        .collect();
+    let gpu = symmetric_gpu(&pairs, 2 * half);
+    let components = components::connected_components(&gpu, None).unwrap();
+    assert_eq!(components.count, 2);
+    assert!(
+        components
+            .components
+            .iter()
+            .enumerate()
+            .all(|(v, &c)| c == u64::from(v as u32 >= half))
+    );
+    let cores = k_core::core_numbers(&gpu, None).unwrap();
+    assert!(cores.core_numbers.iter().all(|&core| core == 1));
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn structure_of_an_empty_graph() {
+    let gpu = symmetric_gpu(&[], 0);
+    let clustering = clustering::clustering_coefficient(&gpu, None).unwrap();
+    assert_eq!(clustering.global_coefficient, 0.0);
+    assert_eq!(clustering.coefficients, Vec::<f64>::new());
+    assert_eq!(k_core::core_numbers(&gpu, None).unwrap().max_core, 0);
+    assert_eq!(
+        components::connected_components(&gpu, None).unwrap().count,
+        0
+    );
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn structure_refuses_directed_shape_and_past_deadlines() {
+    let directed = upload_directed(&random_graph(10, 30, 3));
+    let wrong = |algorithm: &str, error: CudaError| {
+        assert!(
+            matches!(error, CudaError::WrongShape { algorithm: named, .. } if named == algorithm),
+            "{algorithm}: {error}"
+        );
+    };
+    wrong(
+        "clustering_coefficient",
+        clustering::clustering_coefficient(&directed, None).unwrap_err(),
+    );
+    wrong("kcore", k_core::core_numbers(&directed, None).unwrap_err());
+    wrong(
+        "connected_components",
+        components::connected_components(&directed, None).unwrap_err(),
+    );
+
+    let (_, gpu) = upload(&create_complete(7), &device());
+    let past = Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
+    for error in [
+        clustering::clustering_coefficient(&gpu, past).unwrap_err(),
+        k_core::core_numbers(&gpu, past).unwrap_err(),
+        components::connected_components(&gpu, past).unwrap_err(),
+    ] {
+        assert!(matches!(error, CudaError::DeadlineExceeded), "{error}");
+    }
+}
+
 // ---- export edge cases end to end ----
 
 /// GPU results on a graph with self-loops, parallel edges and a node deleted
@@ -738,5 +933,6 @@ proptest! {
         check_pagerank("random", &raw, true);
         check_k_truss("random", &raw, &gpu);
         check_truss_decomposition("random", &raw, &gpu);
+        check_structure("random", &raw, &gpu);
     }
 }

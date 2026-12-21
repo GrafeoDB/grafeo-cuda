@@ -23,6 +23,7 @@ use grafeo_cuda_core::error::CudaError;
 use grafeo_cuda_core::gpu_graph::GpuGraph;
 use grafeo_cuda_core::shape::GraphShape;
 
+use crate::launch::kernel_error;
 use crate::{launch, module_cache};
 
 /// Result of GPU PageRank computation.
@@ -41,10 +42,6 @@ pub struct PageRankResult {
 pub(crate) const PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/ptx/pagerank.ptx"));
 static MODULE: module_cache::ModuleCache = module_cache::ModuleCache::new();
 
-fn kernel_error(kernel: &str) -> impl FnOnce(cudarc::driver::DriverError) -> CudaError + '_ {
-    move |e| CudaError::Kernel(format!("{kernel} failed: {e}"))
-}
-
 /// Run PageRank on the GPU.
 ///
 /// `deadline`, when given, is checked before every iteration; once it has
@@ -58,11 +55,7 @@ pub fn pagerank(
     deadline: Option<Instant>,
 ) -> Result<PageRankResult, CudaError> {
     let start = Instant::now();
-    let check_deadline = || match deadline {
-        Some(deadline) if Instant::now() >= deadline => Err(CudaError::DeadlineExceeded),
-        _ => Ok(()),
-    };
-    check_deadline()?;
+    launch::check_deadline(deadline)?;
 
     let n = graph.num_nodes as usize;
     // No nodes, no ranks; the driver would also reject the empty grid.
@@ -136,7 +129,7 @@ pub fn pagerank(
     let mut converged = false;
     let mut iterations = 0u32;
     while iterations < max_iterations {
-        check_deadline()?;
+        launch::check_deadline(deadline)?;
 
         // SAFETY: ranks_old and out_degrees hold num_nodes entries and partials
         // one per block of node_config; the reduction reads blocks partials and

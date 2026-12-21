@@ -13,8 +13,11 @@
 #![allow(unsafe_code)]
 
 pub mod bfs;
+pub mod clustering;
+pub mod components;
 #[cfg(feature = "grafeo")]
 pub mod harness;
+pub mod k_core;
 pub mod k_truss;
 mod launch;
 mod module_cache;
@@ -41,6 +44,9 @@ mod tests {
             .join("ptx");
         for (name, ptx) in [
             ("bfs", crate::bfs::PTX),
+            ("clustering", crate::clustering::PTX),
+            ("components", crate::components::PTX),
+            ("k_core", crate::k_core::PTX),
             ("k_truss", crate::k_truss::PTX),
             ("pagerank", crate::pagerank::PTX),
             ("triangle_counting", crate::triangle_counting::PTX),
