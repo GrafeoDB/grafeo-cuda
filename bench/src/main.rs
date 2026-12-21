@@ -16,7 +16,9 @@ use clap::{Parser, ValueEnum};
 use grafeo_adapters::plugins::algorithms;
 use grafeo_common::types::NodeId;
 use grafeo_cuda::{AlgorithmOutput, AlgorithmParams, GpuAccelerator, ParamValue};
-use grafeo_cuda_core::{GpuDevice, export_directed_multigraph, export_simple_undirected};
+use grafeo_cuda_core::{
+    CsrArrays, GpuDevice, export_directed_multigraph, export_simple_undirected,
+};
 use grafeo_engine::GrafeoDB;
 use serde::Serialize;
 
@@ -31,24 +33,48 @@ enum Algorithm {
     TotalTriangles,
     /// Truss decomposition (`ktruss` without `k`).
     Ktruss,
+    /// Triangles per node and clustering coefficients.
+    Clustering,
+    /// Core numbers (`kcore` without `k`).
+    Kcore,
+    /// Connected components.
+    Components,
+    /// Betweenness centrality; quadratic in the nodes, so only when asked for.
+    Betweenness,
+    /// Louvain communities.
+    Louvain,
+    /// Label propagation communities.
+    LabelPropagation,
 }
 
 impl Algorithm {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 10] = [
         Self::Pagerank,
         Self::PagerankUndirected,
         Self::TotalTriangles,
         Self::Ktruss,
+        Self::Clustering,
+        Self::Kcore,
+        Self::Components,
+        Self::Betweenness,
+        Self::Louvain,
+        Self::LabelPropagation,
     ];
 
     /// The name in result files.
     fn label(self) -> &'static str {
         match self {
-            Self::Pagerank => "pagerank",
             Self::PagerankUndirected => "pagerank-undirected",
-            Self::TotalTriangles => "total_triangles",
-            Self::Ktruss => "ktruss",
+            _ => self.grafeo_name(),
         }
+    }
+
+    /// Whether it reads the directed multigraph.
+    fn directed(self) -> bool {
+        matches!(
+            self,
+            Self::Pagerank | Self::Betweenness | Self::Louvain | Self::LabelPropagation
+        )
     }
 
     /// Grafeo's name for it.
@@ -57,16 +83,30 @@ impl Algorithm {
             Self::Pagerank | Self::PagerankUndirected => "pagerank",
             Self::TotalTriangles => "total_triangles",
             Self::Ktruss => "ktruss",
+            Self::Clustering => "clustering_coefficient",
+            Self::Kcore => "kcore",
+            Self::Components => "connected_components",
+            Self::Betweenness => "betweenness_centrality",
+            Self::Louvain => "louvain",
+            Self::LabelPropagation => "label_propagation",
         }
     }
 
     fn params(self) -> AlgorithmParams {
         let mut params = AlgorithmParams::new();
-        if let Self::Pagerank | Self::PagerankUndirected = self {
-            params.set("damping", ParamValue::Float(DAMPING));
-            params.set("max_iterations", ParamValue::Int(MAX_ITERATIONS));
-            params.set("tolerance", ParamValue::Float(TOLERANCE));
-            params.set("directed", ParamValue::Bool(self == Self::Pagerank));
+        match self {
+            Self::Pagerank | Self::PagerankUndirected => {
+                params.set("damping", ParamValue::Float(DAMPING));
+                params.set("max_iterations", ParamValue::Int(MAX_ITERATIONS));
+                params.set("tolerance", ParamValue::Float(TOLERANCE));
+                params.set("directed", ParamValue::Bool(self == Self::Pagerank));
+            }
+            Self::Betweenness => params.set("normalized", ParamValue::Bool(true)),
+            Self::Louvain => params.set("resolution", ParamValue::Float(1.0)),
+            Self::LabelPropagation => {
+                params.set("max_iterations", ParamValue::Int(MAX_ITERATIONS));
+            }
+            _ => {}
         }
         params
     }
@@ -77,6 +117,8 @@ const MAX_ITERATIONS: i64 = 100;
 const TOLERANCE: f64 = 1e-6;
 /// Largest PageRank difference from the CPU that still counts as equal.
 const PAGERANK_EPSILON: f64 = 1e-12;
+/// Largest relative betweenness difference that still counts as equal.
+const BETWEENNESS_EPSILON: f64 = 1e-9;
 
 #[derive(Parser)]
 #[command(about = "Benchmark the GPU accelerator against Grafeo's CPU algorithms")]
@@ -84,7 +126,7 @@ struct Args {
     /// TSV edge lists (source and target per line).
     #[arg(long = "dataset", required = true, num_args = 1..)]
     datasets: Vec<PathBuf>,
-    /// Which algorithm to run; all four by default.
+    /// Which algorithm to run; all but betweenness by default.
     #[arg(long)]
     algorithm: Option<Algorithm>,
     /// GPU memory budget in GiB (16 stands for a 16 GB card).
@@ -120,8 +162,11 @@ struct Record {
     warm_s: f64,
     speedup_warm: Option<f64>,
     speedup_cold: Option<f64>,
-    /// Whether the GPU result equals the CPU's; `None` when the CPU was skipped.
+    /// Whether the GPU result equals the CPU's; `None` when the CPU was skipped
+    /// and for the community algorithms, whose modularities are given instead.
     matches_cpu: Option<bool>,
+    modularity_cpu: Option<f64>,
+    modularity_gpu: Option<f64>,
     loader: &'static str,
     budget_bytes: usize,
     platform: String,
@@ -133,6 +178,32 @@ enum CpuResult {
     Ranks(Vec<f64>),
     Count(u64),
     Truss(algorithms::KTrussResult),
+    Clustering(algorithms::ClusteringCoefficientResult),
+    Cores(algorithms::KCoreResult),
+    Betweenness(Vec<f64>),
+    Components(Vec<u64>),
+    Communities(Vec<u64>),
+}
+
+/// Modularity at resolution 1 of a partition of a directed multigraph, read as
+/// undirected.
+fn modularity(csr: &CsrArrays, communities: &[u64]) -> f64 {
+    let count = communities.iter().max().map_or(0, |&max| max as usize + 1);
+    let (mut inside, mut total) = (vec![0u64; count], vec![0u64; count]);
+    for u in 0..csr.num_nodes as usize {
+        for &v in &csr.targets[csr.offsets[u] as usize..csr.offsets[u + 1] as usize] {
+            let (a, b) = (communities[u] as usize, communities[v as usize] as usize);
+            total[a] += 1;
+            total[b] += 1;
+            inside[a] += 2 * u64::from(a == b);
+        }
+    }
+    let doubled = 2.0 * csr.targets.len() as f64;
+    inside
+        .iter()
+        .zip(&total)
+        .map(|(&inside, &total)| inside as f64 / doubled - (total as f64 / doubled).powi(2))
+        .sum()
 }
 
 fn best<T>(runs: usize, mut work: impl FnMut() -> Result<T, String>) -> Result<(f64, T), String> {
@@ -184,13 +255,39 @@ fn run_one(
                 Algorithm::Ktruss => CpuResult::Truss(
                     algorithms::ktruss_decomposition(store, view).map_err(|e| e.to_string())?,
                 ),
+                Algorithm::Clustering => CpuResult::Clustering(
+                    algorithms::clustering_coefficient_parallel(store, view, 50)
+                        .map_err(|e| e.to_string())?,
+                ),
+                Algorithm::Kcore => CpuResult::Cores(
+                    algorithms::kcore_decomposition(store, view).map_err(|e| e.to_string())?,
+                ),
+                Algorithm::Components => {
+                    let found =
+                        algorithms::connected_components(store, view).map_err(|e| e.to_string())?;
+                    CpuResult::Components(ids.iter().map(|id| found[id]).collect())
+                }
+                Algorithm::Betweenness => {
+                    let scores = algorithms::betweenness_centrality(store, view, true)
+                        .map_err(|e| e.to_string())?;
+                    CpuResult::Betweenness(ids.iter().map(|id| scores[id]).collect())
+                }
+                Algorithm::Louvain => {
+                    let found = algorithms::louvain(store, view, 1.0).map_err(|e| e.to_string())?;
+                    CpuResult::Communities(ids.iter().map(|id| found.communities[id]).collect())
+                }
+                Algorithm::LabelPropagation => {
+                    let found = algorithms::label_propagation(store, view, MAX_ITERATIONS as usize)
+                        .map_err(|e| e.to_string())?;
+                    CpuResult::Communities(ids.iter().map(|id| found[id]).collect())
+                }
             };
             Ok(result)
         })?)
     };
 
     let start = Instant::now();
-    let csr = if algorithm == Algorithm::Pagerank {
+    let csr = if algorithm.directed() {
         export_directed_multigraph(store, view)
     } else {
         export_simple_undirected(store, view)
@@ -198,6 +295,8 @@ fn run_one(
     .map_err(|e| e.to_string())?;
     let build_s = start.elapsed().as_secs_f64();
     let nodes = csr.num_nodes;
+    let communities = matches!(algorithm, Algorithm::Louvain | Algorithm::LabelPropagation);
+    let kept = communities.then(|| csr.clone());
 
     let start = Instant::now();
     let handle = accelerator.load_graph(csr).map_err(|e| e.to_string())?;
@@ -216,6 +315,15 @@ fn run_one(
     accelerator.drop_graph(handle);
 
     let cold_s = build_s + upload_s + first_s;
+    let quality = |found: &[u64]| kept.as_ref().map(|csr| modularity(csr, found));
+    let modularity_gpu = match &output {
+        AlgorithmOutput::Communities { communities, .. } => quality(communities),
+        _ => None,
+    };
+    let modularity_cpu = match &cpu {
+        Some((_, CpuResult::Communities(found))) => quality(found),
+        _ => None,
+    };
     let device = accelerator.device_info();
     Ok(Record {
         dataset: dataset.to_string(),
@@ -229,7 +337,11 @@ fn run_one(
         warm_s,
         speedup_warm: cpu.as_ref().map(|(time, _)| time / warm_s),
         speedup_cold: cpu.as_ref().map(|(time, _)| time / cold_s),
-        matches_cpu: cpu.map(|(_, result)| matches(&result, &output, &ids)),
+        matches_cpu: cpu
+            .filter(|_| !communities)
+            .map(|(_, result)| matches(&result, &output, &ids)),
+        modularity_cpu,
+        modularity_gpu,
         loader: "grafeo-exporter",
         budget_bytes: device.budget_bytes,
         platform: format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH),
@@ -238,7 +350,7 @@ fn run_one(
 }
 
 /// Whether the GPU output equals the CPU result (PageRank within
-/// [`PAGERANK_EPSILON`]).
+/// [`PAGERANK_EPSILON`], betweenness within [`BETWEENNESS_EPSILON`]).
 fn matches(cpu: &CpuResult, gpu: &AlgorithmOutput, ids: &[NodeId]) -> bool {
     match (cpu, gpu) {
         (CpuResult::Ranks(expected), AlgorithmOutput::NodeValues { values, .. }) => {
@@ -249,6 +361,28 @@ fn matches(cpu: &CpuResult, gpu: &AlgorithmOutput, ids: &[NodeId]) -> bool {
                     .all(|(a, b)| (a - b).abs() <= PAGERANK_EPSILON)
         }
         (CpuResult::Count(expected), AlgorithmOutput::Count(count)) => expected == count,
+        (CpuResult::Clustering(expected), AlgorithmOutput::Clustering(found)) => {
+            expected.global_coefficient.to_bits() == found.global_coefficient.to_bits()
+                && ids.iter().enumerate().all(|(index, id)| {
+                    expected.triangle_counts[id] == found.triangle_counts[index]
+                        && expected.coefficients[id].to_bits()
+                            == found.coefficients[index].to_bits()
+                })
+        }
+        (CpuResult::Cores(expected), AlgorithmOutput::NodeCounts { values, max }) => {
+            expected.max_core == *max as usize
+                && ids
+                    .iter()
+                    .zip(values)
+                    .all(|(id, &core)| expected.core_numbers[id] == core as usize)
+        }
+        (CpuResult::Components(expected), AlgorithmOutput::Communities { communities, .. }) => {
+            expected == communities
+        }
+        (CpuResult::Betweenness(expected), AlgorithmOutput::NodeValues { values, .. }) => expected
+            .iter()
+            .zip(values)
+            .all(|(a, b)| (a - b).abs() <= BETWEENNESS_EPSILON * a.abs()),
         (CpuResult::Truss(expected), AlgorithmOutput::EdgeTruss { edges, max_truss }) => {
             expected.max_truss == *max_truss as usize
                 && expected.truss_numbers.len() == edges.len()
@@ -276,9 +410,14 @@ fn run(args: &Args) -> Result<(), String> {
     let device = GpuDevice::new(0).map_err(|e| e.to_string())?;
     let budget = (args.budget_gb * f64::from(1u32 << 30)) as usize;
     let accelerator = GpuAccelerator::new(device, budget);
-    let algorithms: Vec<Algorithm> = args
-        .algorithm
-        .map_or_else(|| Algorithm::ALL.to_vec(), |one| vec![one]);
+    let algorithms: Vec<Algorithm> = args.algorithm.map_or_else(
+        || {
+            let mut all = Algorithm::ALL.to_vec();
+            all.retain(|&algorithm| algorithm != Algorithm::Betweenness);
+            all
+        },
+        |one| vec![one],
+    );
     let cpu_runs = args.cpu_runs.unwrap_or(args.runs);
 
     for path in &args.datasets {
@@ -296,7 +435,7 @@ fn run(args: &Args) -> Result<(), String> {
             let record = run_one(&db, dataset, algorithm, &accelerator, args.runs, cpu_runs)?;
             let written = write_record(&args.out, &record)?;
             eprintln!(
-                "  {:<20} cpu {:>10} cold {:>9.4}s warm {:>9.4}s matches {:?} -> {}",
+                "  {:<22} cpu {:>10} cold {:>9.4}s warm {:>9.4}s matches {:?} modularity {:?} / {:?} -> {}",
                 record.algorithm,
                 record
                     .cpu_s
@@ -304,6 +443,8 @@ fn run(args: &Args) -> Result<(), String> {
                 record.cold_s,
                 record.warm_s,
                 record.matches_cpu,
+                record.modularity_cpu,
+                record.modularity_gpu,
                 written.display()
             );
         }
@@ -353,7 +494,14 @@ mod tests {
         let accelerator = GpuAccelerator::new(GpuDevice::new(0).unwrap(), 1 << 20);
         for algorithm in Algorithm::ALL {
             let record = run_one(&db, "k4", algorithm, &accelerator, 1, 1).unwrap();
-            assert_eq!(record.matches_cpu, Some(true), "{algorithm:?}");
+            if record.modularity_gpu.is_some() {
+                assert_eq!(
+                    record.modularity_gpu, record.modularity_cpu,
+                    "{algorithm:?}"
+                );
+            } else {
+                assert_eq!(record.matches_cpu, Some(true), "{algorithm:?}");
+            }
             assert!(record.cpu_s.unwrap() > 0.0);
             assert!(record.build_s > 0.0 && record.upload_s > 0.0);
             // No ordering between cold and warm: on K4 both take microseconds.
