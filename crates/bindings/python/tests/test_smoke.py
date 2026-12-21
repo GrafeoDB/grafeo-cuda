@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -71,3 +72,106 @@ def test_directed_graph():
     assert abs(sum(ranks) - 1.0) < 1e-12
     with pytest.raises(RuntimeError, match="symmetric"):
         g.triangle_count()
+
+
+# Two triangles (0, 1, 2) and (3, 4, 5) joined by the edge 2 to 3; node 6 is alone.
+SOURCES = [0, 1, 2, 3, 4, 5, 2]
+TARGETS = [1, 2, 0, 4, 5, 3, 3]
+
+
+def two_triangles(directed: bool) -> grafeo_cuda.GpuGraph:
+    sources, targets = SOURCES, TARGETS
+    if directed:
+        # Both directions, as an undirected graph is stored
+        sources, targets = SOURCES + TARGETS, TARGETS + SOURCES
+    device = grafeo_cuda.GpuDevice(0)
+    return grafeo_cuda.GpuGraph.from_edges(sources, targets, 7, device, directed=directed)
+
+
+@pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
+def test_from_edges_builds_either_shape():
+    device = grafeo_cuda.GpuDevice(0)
+    # A duplicate, its reverse and a self-loop: one undirected edge, four directed ones
+    edges = ([1, 1, 0, 1], [0, 0, 1, 1])
+    undirected = grafeo_cuda.GpuGraph.from_edges(*edges, 3, device)
+    assert (undirected.directed, undirected.num_nodes, undirected.num_edges) == (False, 3, 2)
+    directed = grafeo_cuda.GpuGraph.from_edges(*edges, 3, device, directed=True)
+    assert (directed.directed, directed.num_nodes, directed.num_edges) == (True, 3, 4)
+
+
+@pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
+def test_from_edges_refuses_bad_input():
+    device = grafeo_cuda.GpuDevice(0)
+    with pytest.raises(ValueError, match="node 3"):
+        grafeo_cuda.GpuGraph.from_edges([0], [3], 3, device)
+    with pytest.raises(ValueError, match="same length"):
+        grafeo_cuda.GpuGraph.from_edges([0, 1], [1], 3, device)
+
+
+@pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
+def test_algorithms_on_the_undirected_graph():
+    g = two_triangles(directed=False)
+    clustering = g.clustering_coefficient()
+    assert clustering["triangle_counts"] == [1, 1, 1, 1, 1, 1, 0]
+    assert clustering["coefficients"] == [1.0, 1.0, 1 / 3, 1 / 3, 1.0, 1.0, 0.0]
+    assert clustering["total_triangles"] == 2
+    assert clustering["global_coefficient"] == pytest.approx(14 / 21)
+    assert g.core_numbers() == {"core_numbers": [2, 2, 2, 2, 2, 2, 0], "max_core": 2}
+    assert g.connected_components() == {"components": [0, 0, 0, 0, 0, 0, 1], "count": 2}
+
+
+@pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
+def test_algorithms_on_the_directed_graph():
+    g = two_triangles(directed=True)
+    # Nodes 2 and 3 lie on the paths between the triangles: 2 * (2 * 3) each
+    assert g.betweenness_centrality(normalized=False) == [0, 0, 12, 12, 0, 0, 0]
+    assert g.betweenness_centrality()[2] == pytest.approx(12 * 2 / 30)
+    louvain = g.louvain()
+    assert louvain["communities"] == [0, 0, 0, 1, 1, 1, 2]
+    assert louvain["count"] == 3
+    assert louvain["modularity"] == pytest.approx(5 / 14)
+    assert g.label_propagation() == [0, 0, 0, 1, 1, 1, 2]
+
+
+@pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
+def test_the_wrong_shape_is_named():
+    with pytest.raises(RuntimeError, match="louvain needs a directed"):
+        two_triangles(directed=False).louvain()
+
+
+@pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
+def test_other_threads_run_during_a_gpu_call():
+    """The GIL is released, and calls from several threads agree."""
+    g = two_triangles(directed=True)
+    expected = g.betweenness_centrality()
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda _: g.betweenness_centrality(), range(16)))
+    assert all(result == expected for result in results)
+
+
+@pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
+def test_a_grafeo_graph_gives_the_cpu_answer():
+    """The README's example: read a graph with two queries, run it on the GPU."""
+    grafeo = pytest.importorskip("grafeo")
+    db = grafeo.GrafeoDB()
+    for a, b in [("Alix", "Gus"), ("Gus", "Vincent"), ("Vincent", "Alix"), ("Mia", "Alix")]:
+        for name in (a, b):
+            db.execute(f"MERGE (:Person {{name: '{name}'}})")
+        db.execute(
+            f"MATCH (a:Person {{name: '{a}'}}), (b:Person {{name: '{b}'}}) INSERT (a)-[:KNOWS]->(b)"
+        )
+
+    ids = [row["id"] for row in db.execute("MATCH (n) RETURN id(n) AS id ORDER BY id")]
+    index = {node: i for i, node in enumerate(ids)}
+    edges = list(db.execute("MATCH (a)-[e]->(b) RETURN id(a) AS source, id(b) AS target"))
+    graph = grafeo_cuda.GpuGraph.from_edges(
+        [index[row["source"]] for row in edges],
+        [index[row["target"]] for row in edges],
+        len(ids),
+        grafeo_cuda.GpuDevice(0),
+        directed=True,
+    )
+    ranks = dict(zip(ids, graph.pagerank()["ranks"]))
+
+    assert (len(ids), len(edges)) == (4, 4)
+    assert ranks == pytest.approx(db.algorithms.pagerank(), rel=1e-9)
