@@ -91,7 +91,8 @@ impl Db {
 use proptest::prelude::*;
 
 use grafeo_cuda_algos::{
-    bfs, clustering, components, k_core, k_truss, pagerank, triangle_counting,
+    betweenness, bfs, clustering, community, components, k_core, k_truss, pagerank,
+    triangle_counting,
 };
 use grafeo_cuda_core::{
     CsrArrays, CudaError, GpuDevice, GpuGraph, export_directed_multigraph,
@@ -474,6 +475,109 @@ fn check_structure(name: &str, cpu_store: &Db, gpu: &GpuGraph) {
     check_components(name, cpu_store, gpu);
 }
 
+/// GPU betweenness on the directed multigraph against the CPU's.
+fn check_betweenness(name: &str, cpu_store: &Db) {
+    let gpu = upload_directed(&cpu_store.export(false));
+    let snap = cpu_store.snap();
+    for normalized in [true, false] {
+        let cpu =
+            algorithms::betweenness_centrality(snap.store(), snap.view(), normalized).unwrap();
+        let scores = betweenness::betweenness_centrality(&gpu, normalized, None).unwrap();
+        assert_eq!(scores.len(), cpu.len(), "{name}: score count");
+        for (node, score) in cpu_store.node_ids().iter().zip(scores) {
+            let diff = (score - cpu[node]).abs();
+            assert!(
+                diff <= 1e-9 * cpu[node].abs(),
+                "{name} (normalized {normalized}): node {node:?} gpu {score} cpu {}",
+                cpu[node]
+            );
+        }
+    }
+}
+
+/// Modularity of a partition, computed from the edge list alone.
+fn modularity_of(csr: &CsrArrays, communities: &[u64], resolution: f64) -> f64 {
+    let count = communities.iter().max().map_or(0, |&max| max as usize + 1);
+    let (mut inside, mut total) = (vec![0.0; count], vec![0.0; count]);
+    for u in 0..csr.num_nodes as usize {
+        for &v in &csr.targets[csr.offsets[u] as usize..csr.offsets[u + 1] as usize] {
+            let (a, b) = (communities[u] as usize, communities[v as usize] as usize);
+            total[a] += 1.0;
+            total[b] += 1.0;
+            if a == b {
+                inside[a] += 2.0;
+            }
+        }
+    }
+    let doubled = 2.0 * csr.targets.len() as f64;
+    if doubled == 0.0 {
+        return 0.0;
+    }
+    (0..count)
+        .map(|c| inside[c] / doubled - resolution * (total[c] / doubled).powi(2))
+        .sum()
+}
+
+/// Communities are numbered 0, 1, 2, ... by their first node; returns how many.
+fn assert_numbered_by_first_node(name: &str, communities: &[u64]) -> u64 {
+    let mut next = 0;
+    for &community in communities {
+        assert!(community <= next, "{name}: {community} before {next}");
+        next = next.max(community + 1);
+    }
+    next
+}
+
+/// Louvain: a valid partition whose modularity is as reported and at least
+/// `share` of the CPU's.
+fn check_louvain(name: &str, cpu_store: &Db, share: f64) {
+    let csr = cpu_store.export(false);
+    let gpu = upload_directed(&csr);
+    let snap = cpu_store.snap();
+    for resolution in [1.0, 0.5, 1.7] {
+        let cpu = algorithms::louvain(snap.store(), snap.view(), resolution).unwrap();
+        let result = community::louvain(&gpu, resolution, None).unwrap();
+        assert_eq!(result.communities.len(), csr.num_nodes as usize, "{name}");
+        let count = assert_numbered_by_first_node(name, &result.communities);
+        assert_eq!(result.count, count, "{name}: community count");
+        let quality = modularity_of(&csr, &result.communities, resolution);
+        assert!(
+            (result.modularity - quality).abs() <= 1e-12,
+            "{name}: says {}, is {quality}",
+            result.modularity
+        );
+        assert!(
+            cpu.modularity <= 0.0 || quality >= share * cpu.modularity,
+            "{name} (resolution {resolution}): gpu {quality} cpu {}",
+            cpu.modularity
+        );
+    }
+}
+
+/// Label propagation: every node ends with the smallest of its most frequent
+/// neighbour labels' groups, which is where the CPU stops too.
+fn check_label_propagation(name: &str, csr: &CsrArrays) {
+    let gpu = upload_directed(csr);
+    let labels = community::label_propagation(&gpu, 0, None).unwrap();
+    assert_numbered_by_first_node(name, &labels);
+    let mut counts = vec![HashMap::<u64, usize>::new(); csr.num_nodes as usize];
+    for u in 0..csr.num_nodes as usize {
+        for &v in &csr.targets[csr.offsets[u] as usize..csr.offsets[u + 1] as usize] {
+            *counts[u].entry(labels[v as usize]).or_default() += 1;
+            *counts[v as usize].entry(labels[u]).or_default() += 1;
+        }
+    }
+    for (node, counts) in counts.iter().enumerate() {
+        if let Some(most) = counts.values().max() {
+            assert_eq!(
+                counts.get(&labels[node]),
+                Some(most),
+                "{name}: node {node} has another label than most of its neighbours"
+            );
+        }
+    }
+}
+
 // ---- existing spot checks ----
 
 #[test]
@@ -768,13 +872,7 @@ fn structure_matches_cpu_on_larger_random_graphs() {
     let device = device();
     for (nodes, edges, seed) in [(3_000u32, 1_800usize, 11u64), (400, 6_000, 12)] {
         let csr = random_graph(nodes, edges, seed);
-        let pairs: Vec<(usize, usize)> = (0..nodes as usize)
-            .flat_map(|u| {
-                let range = csr.offsets[u] as usize..csr.offsets[u + 1] as usize;
-                csr.targets[range].iter().map(move |&v| (u, v as usize))
-            })
-            .collect();
-        let store = directed_db(nodes as usize, &pairs);
+        let store = directed_db(nodes as usize, &edge_list(&csr));
         let (_, gpu) = upload(&store, &device);
         check_structure(&format!("random {nodes}"), &store, &gpu);
     }
@@ -864,6 +962,205 @@ fn structure_refuses_directed_shape_and_past_deadlines() {
     }
 }
 
+// ---- betweenness ----
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn betweenness_matches_cpu_on_catalog_and_messy_graphs() {
+    for (name, store) in catalog() {
+        check_betweenness(name, &store);
+    }
+    check_betweenness("messy", &messy(true, true, false));
+    // Two edges 0 -> 1 make two shortest paths through 1, against one through 2.
+    let parallel = directed_db(4, &[(0, 1), (0, 1), (1, 3), (0, 2), (2, 3)]);
+    check_betweenness("parallel edges", &parallel);
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn betweenness_matches_cpu_on_a_larger_random_graph() {
+    let csr = random_graph(500, 2_500, 21);
+    let pairs: Vec<(usize, usize)> = edge_list(&csr);
+    check_betweenness("random 500", &directed_db(500, &pairs));
+}
+
+/// More nodes than run in one batch, and the same bits twice.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn betweenness_is_bitwise_repeatable_over_batches() {
+    let nodes = 5_000;
+    assert!(betweenness::batch_rows(nodes) < nodes);
+    let gpu = upload_directed(&random_graph(nodes, 25_000, 22));
+    let bits = || {
+        betweenness::betweenness_centrality(&gpu, true, None)
+            .unwrap()
+            .iter()
+            .map(|score| score.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bits(), bits());
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn betweenness_on_a_long_path_stops_at_its_deadline() {
+    let pairs: Vec<(u32, u32)> = (1..100_000).map(|v| (v - 1, v)).collect();
+    let gpu = upload_directed(&from_edge_pairs(&pairs, 100_000, false));
+    let start = Instant::now();
+    let soon = start + Duration::from_millis(50);
+    assert!(matches!(
+        betweenness::betweenness_centrality(&gpu, true, Some(soon)),
+        Err(CudaError::DeadlineExceeded)
+    ));
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+// ---- communities ----
+
+/// Every directed edge of a CSR as a pair.
+fn edge_list(csr: &CsrArrays) -> Vec<(usize, usize)> {
+    (0..csr.num_nodes as usize)
+        .flat_map(|u| {
+            let range = csr.offsets[u] as usize..csr.offsets[u + 1] as usize;
+            csr.targets[range].iter().map(move |&v| (u, v as usize))
+        })
+        .collect()
+}
+
+/// 20 groups of 50 nodes: 10 random edges per node inside, 1 to anywhere.
+fn planted_partition(seed: u64) -> Vec<(usize, usize)> {
+    let random = edge_list(&random_graph(1_000, 11_000, seed));
+    random
+        .into_iter()
+        .enumerate()
+        .map(|(i, (u, v))| {
+            if i % 11 == 0 {
+                (u, v)
+            } else {
+                (u, u / 50 * 50 + v % 50)
+            }
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn louvain_is_as_good_as_the_cpu() {
+    for (name, store) in catalog() {
+        check_louvain(name, &store, 0.95);
+    }
+    check_louvain("messy", &messy(true, true, false), 0.95);
+    for seed in [31, 32, 33] {
+        let store = directed_db(1_000, &planted_partition(seed));
+        check_louvain("planted partition", &store, 0.95);
+    }
+    let sparse = edge_list(&random_graph(2_000, 6_000, 34));
+    check_louvain("random 2000", &directed_db(2_000, &sparse), 0.95);
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn communities_of_two_cliques_joined_by_an_edge() {
+    let mut edges = complete_edges(5);
+    edges.extend(complete_edges(5).into_iter().map(|(a, b)| (a + 5, b + 5)));
+    edges.push((4, 5));
+    let gpu = upload_directed(&undirected(11, &edges).export(false));
+    // Node 10 has no edges.
+    let expected = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2];
+    assert_eq!(
+        community::louvain(&gpu, 1.0, None).unwrap().communities,
+        expected
+    );
+    assert_eq!(
+        community::label_propagation(&gpu, 100, None).unwrap(),
+        expected
+    );
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn label_propagation_settles() {
+    for (name, store) in catalog() {
+        check_label_propagation(name, &store.export(false));
+    }
+    check_label_propagation("messy", &messy(true, true, false).export(false));
+    let planted: Vec<(u32, u32)> = planted_partition(41)
+        .into_iter()
+        .map(|(u, v)| (u as u32, v as u32))
+        .collect();
+    check_label_propagation("planted", &from_edge_pairs(&planted, 1_000, false));
+    // Bipartite: moving every node at once would swap the labels for ever.
+    let cycle: Vec<(u32, u32)> = (0..100).map(|v| (v, (v + 1) % 100)).collect();
+    check_label_propagation("even cycle", &from_edge_pairs(&cycle, 100, false));
+    let hub: Vec<(u32, u32)> = (1..=100_000).map(|leaf| (0, leaf)).collect();
+    let hub = from_edge_pairs(&hub, 100_001, false);
+    let labels = community::label_propagation(&upload_directed(&hub), 100, None).unwrap();
+    assert!(labels.iter().all(|&label| label == 0));
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn communities_are_repeatable() {
+    let gpu = upload_directed(&random_graph(10_000, 50_000, 51));
+    let first = community::louvain(&gpu, 1.0, None).unwrap();
+    let second = community::louvain(&gpu, 1.0, None).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.modularity.to_bits(), second.modularity.to_bits());
+    let labels = || community::label_propagation(&gpu, 100, None).unwrap();
+    assert_eq!(labels(), labels());
+}
+
+/// No resolution, however odd, keeps Louvain running.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn louvain_ends_for_any_resolution() {
+    let gpu = upload_directed(&random_graph(200, 1_000, 52));
+    for resolution in [0.0, -1.0, 1e300, f64::INFINITY, f64::NAN] {
+        let result = community::louvain(&gpu, resolution, None).unwrap();
+        assert_eq!(result.communities.len(), 200);
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn directed_algorithms_refuse_symmetric_shape_and_past_deadlines() {
+    let past = Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
+    let (_, symmetric) = upload(&create_complete(4), &device());
+    let directed = upload_directed(&random_graph(10, 30, 3));
+    let errors = |graph: &GpuGraph, deadline| {
+        [
+            betweenness::betweenness_centrality(graph, true, deadline).unwrap_err(),
+            community::louvain(graph, 1.0, deadline).unwrap_err(),
+            community::label_propagation(graph, 100, deadline).unwrap_err(),
+        ]
+    };
+    for error in errors(&symmetric, None) {
+        assert!(matches!(error, CudaError::WrongShape { .. }), "{error}");
+    }
+    for error in errors(&directed, past) {
+        assert!(matches!(error, CudaError::DeadlineExceeded), "{error}");
+    }
+}
+
+/// Graphs without nodes or edges need no launch.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn directed_algorithms_on_graphs_without_edges() {
+    for nodes in [0u32, 1, 4] {
+        let gpu = upload_directed(&from_edge_pairs(&[], nodes, false));
+        let own: Vec<u64> = (0..u64::from(nodes)).collect();
+        assert_eq!(
+            betweenness::betweenness_centrality(&gpu, true, None).unwrap(),
+            vec![0.0; nodes as usize]
+        );
+        assert_eq!(
+            community::louvain(&gpu, 1.0, None).unwrap().communities,
+            own
+        );
+        assert_eq!(community::label_propagation(&gpu, 100, None).unwrap(), own);
+    }
+}
+
 // ---- export edge cases end to end ----
 
 /// GPU results on a graph with self-loops, parallel edges and a node deleted
@@ -934,5 +1231,10 @@ proptest! {
         check_k_truss("random", &raw, &gpu);
         check_truss_decomposition("random", &raw, &gpu);
         check_structure("random", &raw, &gpu);
+        check_betweenness("random", &raw);
+        // A few nodes without communities: how good a partition is depends on
+        // the order of the moves, so only its validity is checked.
+        check_louvain("random", &raw, 0.0);
+        check_label_propagation("random", &raw.export(false));
     }
 }

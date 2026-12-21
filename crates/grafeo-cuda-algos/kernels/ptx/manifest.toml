@@ -4,6 +4,10 @@ nvcc = "12.6.85"
 ptx_isa = "8.5"
 target = "sm_70"
 
+[kernels.betweenness]
+source_sha256 = "882b5cb0bede3e8aed83b14af403c4fbbf0c632a547295053bb2efd89291b280"
+ptx_sha256 = "493290e2d6e375d10ddfaf751e70b93ab0c10b1b46dc9e409f111cf1c4e148a8"
+
 [kernels.bfs]
 source_sha256 = "4eec210254f7cc2d1893515749e9e0ef219d934edfeddaaf1e729a0e9147282b"
 ptx_sha256 = "96e116f20d301ad3114776bdbd0181687fdf2aaa9b305d92ab83db63d2bae4e6"
@@ -11,6 +15,10 @@ ptx_sha256 = "96e116f20d301ad3114776bdbd0181687fdf2aaa9b305d92ab83db63d2bae4e6"
 [kernels.clustering]
 source_sha256 = "3bbb996f89ef3116b500bc9079d43f6dc50f700241319fc421250d4dd69d5e7e"
 ptx_sha256 = "d371a553f30082f9d94b052b6b76c5f96465fb4528c6e36c72f3439608498348"
+
+[kernels.community]
+source_sha256 = "f45bca20234bf1bfda49c5f66c36f8e131d53ba3718b9de968dff995a8d5ebaa"
+ptx_sha256 = "b232b2354d50048c5e236a6b68b99c7bc55914f2dc41e9b372e1d89ef075c484"
 
 [kernels.components]
 source_sha256 = "7ecc0ef1b25807a68746636b556e1dffd3927e05237239e922f581dce78b1670"

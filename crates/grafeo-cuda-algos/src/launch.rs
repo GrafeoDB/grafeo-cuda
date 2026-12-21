@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use cudarc::driver::{DriverError, LaunchConfig};
 use grafeo_cuda_core::error::CudaError;
-use grafeo_cuda_core::gpu_graph::GpuGraph;
+use grafeo_cuda_core::gpu_graph::{GpuGraph, ReverseCsr};
 use grafeo_cuda_core::shape::GraphShape;
 
 /// Threads per block for every kernel in this crate.
@@ -66,6 +66,17 @@ pub(crate) fn require_symmetric(
             expected: GraphShape::Symmetric,
         })
     }
+}
+
+/// The in-edges of a directed graph; refuses another shape.
+pub(crate) fn require_directed<'a>(
+    graph: &'a GpuGraph,
+    algorithm: &'static str,
+) -> Result<&'a ReverseCsr, CudaError> {
+    graph.reverse.as_ref().ok_or(CudaError::WrongShape {
+        algorithm,
+        expected: GraphShape::Directed,
+    })
 }
 
 /// Names the kernel in a failed launch.

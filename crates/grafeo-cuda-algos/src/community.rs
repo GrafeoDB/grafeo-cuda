@@ -1,0 +1,469 @@
+//! GPU Louvain and label propagation, repeatable, on the graph Grafeo's CPU
+//! algorithms read.
+//!
+//! Both read the directed multigraph ([`GraphShape::Directed`]) as undirected:
+//! parallel edges add up and a self-loop counts twice, as on the CPU.
+//!
+//! The CPU moves one node at a time. Here the nodes are coloured so that no two
+//! neighbours share a colour, and each colour moves at once. The rules are the
+//! CPU's and ties go to the smallest index, but the order of the moves differs,
+//! so the communities can differ from the CPU's. The same graph gives the same
+//! communities on every run.
+
+use std::time::Instant;
+
+use cudarc::driver::{CudaSlice, PushKernelArg};
+use grafeo_cuda_core::error::CudaError;
+use grafeo_cuda_core::gpu_graph::GpuGraph;
+
+use crate::{launch, module_cache};
+
+/// Communities found by [`louvain`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LouvainResult {
+    /// By CSR index; communities are numbered 0, 1, 2, ... by their first node.
+    pub communities: Vec<u64>,
+    /// Modularity of the communities at the resolution asked for.
+    pub modularity: f64,
+    /// Number of communities.
+    pub count: u64,
+}
+
+pub(crate) const PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/ptx/community.ptx"));
+static MODULE: module_cache::ModuleCache = module_cache::ModuleCache::new();
+const KERNELS: [&str; 4] = [
+    "propagate_kernel",
+    "choose_kernel",
+    "move_kernel",
+    "internal_weight_kernel",
+];
+
+/// An undirected graph with whole-number weights, on the host. Every edge is in
+/// both ends' lists; lists are sorted and hold each neighbour once.
+struct WeightedGraph {
+    offsets: Vec<u32>,
+    targets: Vec<u32>,
+    weights: Vec<u64>,
+}
+
+impl WeightedGraph {
+    /// The undirected graph of a directed multigraph: each edge adds 1 in both
+    /// directions, so a self-loop adds 2 to its own entry.
+    fn of(graph: &GpuGraph, algorithm: &'static str) -> Result<Self, CudaError> {
+        let reverse = launch::require_directed(graph, algorithm)?;
+        // Both directions together must stay within the u32 entry indices.
+        if graph.num_edges > u32::MAX / 2 {
+            return Err(CudaError::Unsupported(format!(
+                "{algorithm} takes at most {} edges",
+                u32::MAX / 2
+            )));
+        }
+        let stream = &graph.stream;
+        let out_offsets = stream.clone_dtoh(&graph.offsets)?;
+        let out_targets = stream.clone_dtoh(&graph.targets)?;
+        let in_offsets = stream.clone_dtoh(&reverse.offsets)?;
+        let in_sources = stream.clone_dtoh(&reverse.sources)?;
+        let list = |offsets: &[u32], v: usize| offsets[v] as usize..offsets[v + 1] as usize;
+
+        let mut merged = Self {
+            offsets: vec![0],
+            targets: Vec::new(),
+            weights: Vec::new(),
+        };
+        for v in 0..graph.num_nodes as usize {
+            let start = merged.targets.len();
+            let mut out = out_targets[list(&out_offsets, v)].iter().peekable();
+            let mut into = in_sources[list(&in_offsets, v)].iter().peekable();
+            while let Some(&next) = match (out.peek(), into.peek()) {
+                (Some(a), Some(b)) if b < a => into.next(),
+                (Some(_), _) => out.next(),
+                (None, _) => into.next(),
+            } {
+                if merged.targets.len() > start && merged.targets.last() == Some(&next) {
+                    *merged.weights.last_mut().expect("one weight per target") += 1;
+                } else {
+                    merged.targets.push(next);
+                    merged.weights.push(1);
+                }
+            }
+            merged.offsets.push(merged.targets.len() as u32);
+        }
+        Ok(merged)
+    }
+
+    fn num_nodes(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
+    fn neighbors(&self, v: usize) -> impl Iterator<Item = (usize, u64)> + '_ {
+        let range = self.offsets[v] as usize..self.offsets[v + 1] as usize;
+        self.targets[range.clone()]
+            .iter()
+            .map(|&u| u as usize)
+            .zip(self.weights[range].iter().copied())
+    }
+
+    fn degrees(&self) -> Vec<u64> {
+        (0..self.num_nodes())
+            .map(|v| self.neighbors(v).map(|(_, weight)| weight).sum())
+            .collect()
+    }
+
+    /// Nodes grouped by colour, ascending within one, and where each colour
+    /// starts. Greedy in index order, so it depends on the graph only.
+    fn colors(&self) -> (Vec<u32>, Vec<u32>) {
+        let n = self.num_nodes();
+        let mut color = vec![usize::MAX; n];
+        // The last node that saw each colour on a neighbour.
+        let mut seen_by: Vec<usize> = Vec::new();
+        for v in 0..n {
+            for (u, _) in self.neighbors(v) {
+                if u != v && color[u] != usize::MAX {
+                    seen_by[color[u]] = v;
+                }
+            }
+            let free = (0..seen_by.len()).find(|&c| seen_by[c] != v);
+            color[v] = free.unwrap_or_else(|| {
+                seen_by.push(usize::MAX);
+                seen_by.len() - 1
+            });
+        }
+        group(&color, seen_by.len())
+    }
+
+    /// One node per community, with the weights between them added up and the
+    /// weight inside a community as its self-loop.
+    fn aggregate(&self, community: &[usize], count: usize) -> Self {
+        let (members, starts) = group(community, count);
+        let mut merged = Self {
+            offsets: vec![0],
+            targets: Vec::new(),
+            weights: Vec::new(),
+        };
+        let mut links = vec![0u64; count];
+        let mut touched: Vec<usize> = Vec::new();
+        for c in 0..count {
+            for &v in &members[starts[c] as usize..starts[c + 1] as usize] {
+                for (u, weight) in self.neighbors(v as usize) {
+                    let other = community[u];
+                    if links[other] == 0 {
+                        touched.push(other);
+                    }
+                    links[other] += weight;
+                }
+            }
+            touched.sort_unstable();
+            for other in touched.drain(..) {
+                merged.targets.push(other as u32);
+                merged.weights.push(std::mem::take(&mut links[other]));
+            }
+            merged.offsets.push(merged.targets.len() as u32);
+        }
+        merged
+    }
+
+    /// `sum over communities c of A_c / 2m - resolution * (S_c / 2m)^2`, with
+    /// Grafeo's expression and order.
+    fn modularity(&self, community: &[usize], count: usize, resolution: f64) -> f64 {
+        let mut inside = vec![0u64; count];
+        let mut total = vec![0u64; count];
+        for v in 0..self.num_nodes() {
+            for (u, weight) in self.neighbors(v) {
+                total[community[v]] += weight;
+                if community[u] == community[v] {
+                    inside[community[v]] += weight;
+                }
+            }
+        }
+        let doubled = total.iter().sum::<u64>() as f64;
+        inside
+            .iter()
+            .zip(&total)
+            .map(|(&inside, &total)| {
+                let share = total as f64 / doubled;
+                inside as f64 / doubled - resolution * share * share
+            })
+            .sum()
+    }
+}
+
+/// Indices grouped by key, ascending within a group, and where each group starts.
+fn group(keys: &[usize], count: usize) -> (Vec<u32>, Vec<u32>) {
+    let mut starts = vec![0u32; count + 1];
+    for &key in keys {
+        starts[key + 1] += 1;
+    }
+    for i in 0..count {
+        starts[i + 1] += starts[i];
+    }
+    let mut next = starts.clone();
+    let mut grouped = vec![0u32; keys.len()];
+    for (index, &key) in keys.iter().enumerate() {
+        grouped[next[key] as usize] = index as u32;
+        next[key] += 1;
+    }
+    (grouped, starts)
+}
+
+/// A [`WeightedGraph`] on the device with its colours and the hash slots the
+/// kernels count links in.
+struct Level {
+    offsets: CudaSlice<u32>,
+    targets: CudaSlice<u32>,
+    weights: CudaSlice<u64>,
+    order: CudaSlice<u32>,
+    starts: Vec<u32>,
+    keys: CudaSlice<u32>,
+    links: CudaSlice<u64>,
+}
+
+impl Level {
+    /// `host` must have at least one edge (empty buffers are rejected).
+    fn upload(graph: &GpuGraph, host: &WeightedGraph) -> Result<Self, CudaError> {
+        let stream = &graph.stream;
+        let (order, starts) = host.colors();
+        let slots = 2 * host.targets.len();
+        Ok(Self {
+            offsets: stream.clone_htod(&host.offsets)?,
+            targets: stream.clone_htod(&host.targets)?,
+            weights: stream.clone_htod(&host.weights)?,
+            order: stream.clone_htod(&order)?,
+            starts,
+            keys: stream.alloc_zeros::<u32>(slots)?,
+            links: stream.alloc_zeros::<u64>(slots)?,
+        })
+    }
+
+    /// First item and item count of each colour (none is empty).
+    fn color_ranges(&self) -> Vec<(u32, u32)> {
+        self.starts
+            .windows(2)
+            .map(|range| (range[0], range[1] - range[0]))
+            .collect()
+    }
+}
+
+/// Device bytes [`louvain`] and [`label_propagation`] need at most beside a
+/// graph of `num_nodes` nodes and `num_edges` edges.
+pub fn working_bytes(num_nodes: u32, num_edges: u32) -> usize {
+    // Per entry (two per edge): target, weight and two slots of key and links.
+    let entries = 2 * num_edges as usize;
+    // Per node: offset, order, community and choice, degree and total.
+    let nodes = num_nodes as usize + 1;
+    entries * (4 + 8 + 2 * (4 + 8)) + nodes * (4 * 4 + 2 * 8)
+}
+
+/// Communities by Louvain, on the GPU.
+///
+/// The graph must be [`GraphShape::Directed`]. `deadline`, when given, is checked
+/// before every sweep over the nodes and between levels.
+///
+/// [`GraphShape::Directed`]: grafeo_cuda_core::shape::GraphShape::Directed
+pub fn louvain(
+    graph: &GpuGraph,
+    resolution: f64,
+    deadline: Option<Instant>,
+) -> Result<LouvainResult, CudaError> {
+    launch::require_directed(graph, "louvain")?;
+    launch::check_deadline(deadline)?;
+    let n = graph.num_nodes as usize;
+    if graph.num_edges == 0 {
+        return Ok(LouvainResult {
+            communities: (0..n as u64).collect(),
+            modularity: 0.0,
+            count: n as u64,
+        });
+    }
+
+    let weights = WeightedGraph::of(graph, "louvain")?;
+    // `membership[v]` is the node of the current level that holds v.
+    let mut membership: Vec<usize> = (0..n).collect();
+    let mut count = n;
+    let mut aggregated: Option<WeightedGraph> = None;
+    loop {
+        launch::check_deadline(deadline)?;
+        let level = aggregated.as_ref().unwrap_or(&weights);
+        let Some(community) = move_nodes(graph, level, resolution, deadline)? else {
+            break;
+        };
+        let (numbered, found) = launch::number_by_first_node(&community);
+        let numbered: Vec<usize> = numbered.into_iter().map(|c| c as usize).collect();
+        count = found as usize;
+        for node in &mut membership {
+            *node = numbered[*node];
+        }
+        aggregated = Some(level.aggregate(&numbered, count));
+    }
+
+    Ok(LouvainResult {
+        modularity: weights.modularity(&membership, count, resolution),
+        communities: membership.into_iter().map(|c| c as u64).collect(),
+        count: count as u64,
+    })
+}
+
+/// Moves the nodes of one level between communities, a colour at a time, until a
+/// sweep no longer raises the modularity. Returns the best communities seen, or
+/// `None` when no sweep improved on one community per node.
+fn move_nodes(
+    graph: &GpuGraph,
+    host: &WeightedGraph,
+    resolution: f64,
+    deadline: Option<Instant>,
+) -> Result<Option<Vec<u32>>, CudaError> {
+    let stream = &graph.stream;
+    let funcs = module_cache::get_or_load(&MODULE, stream.context(), PTX, &KERNELS)?;
+    let mut level = Level::upload(graph, host)?;
+    let colors = level.color_ranges();
+    let nodes = host.num_nodes() as u32;
+
+    let host_degrees = host.degrees();
+    let doubled = host_degrees.iter().sum::<u64>() as f64;
+    let degrees = stream.clone_htod(&host_degrees)?;
+    let mut totals = stream.clone_htod(&host_degrees)?;
+    let mut community = stream.clone_htod(&(0..nodes).collect::<Vec<u32>>())?;
+    let mut choice = stream.alloc_zeros::<u32>(nodes as usize)?;
+    let mut internal = stream.alloc_zeros::<u64>(1)?;
+
+    let mut best = None;
+    let mut best_quality = None;
+    loop {
+        launch::check_deadline(deadline)?;
+        // How good the communities are: whole numbers up to the last step, so
+        // the value does not depend on any order.
+        stream.memset_zeros(&mut internal)?;
+        // SAFETY: the level's arrays describe one valid graph of `nodes` nodes;
+        // community holds one entry per node.
+        unsafe {
+            stream
+                .launch_builder(&funcs[3])
+                .arg(&level.offsets)
+                .arg(&level.targets)
+                .arg(&level.weights)
+                .arg(&nodes)
+                .arg(&community)
+                .arg(&mut internal)
+                .launch(launch::thread_per_item(nodes))
+        }
+        .map_err(launch::kernel_error("internal weight kernel"))?;
+        let inside = stream.clone_dtoh(&internal)?[0] as f64;
+        let squares: u128 = stream
+            .clone_dtoh(&totals)?
+            .iter()
+            .map(|&total| u128::from(total) * u128::from(total))
+            .sum();
+        let quality = inside / doubled - resolution * (squares as f64 / (doubled * doubled));
+        // A colour's nodes do not see each other's moves, so a sweep can make
+        // things worse; stop there and keep the best. The margin is above the
+        // rounding error, so the loop ends.
+        if let Some(previous) = best_quality {
+            let improved = quality > previous + 1e-12;
+            if !improved {
+                break;
+            }
+            best = Some(stream.clone_dtoh(&community)?);
+        }
+        best_quality = Some(quality);
+
+        for (first, items) in &colors {
+            let config = launch::thread_per_item(*items);
+            // SAFETY: order lists each node once; keys and links hold two slots
+            // per entry, which the kernel splits by the node's own offsets; the
+            // other arrays hold one entry per node.
+            unsafe {
+                stream
+                    .launch_builder(&funcs[1])
+                    .arg(&level.offsets)
+                    .arg(&level.targets)
+                    .arg(&level.weights)
+                    .arg(&degrees)
+                    .arg(&level.order)
+                    .arg(first)
+                    .arg(items)
+                    .arg(&doubled)
+                    .arg(&resolution)
+                    .arg(&community)
+                    .arg(&totals)
+                    .arg(&mut level.keys)
+                    .arg(&mut level.links)
+                    .arg(&mut choice)
+                    .launch(config)
+                    .map_err(launch::kernel_error("choose kernel"))?;
+                stream
+                    .launch_builder(&funcs[2])
+                    .arg(&degrees)
+                    .arg(&level.order)
+                    .arg(first)
+                    .arg(items)
+                    .arg(&choice)
+                    .arg(&mut community)
+                    .arg(&mut totals)
+                    .launch(config)
+                    .map_err(launch::kernel_error("move kernel"))?;
+            }
+        }
+    }
+    Ok(best)
+}
+
+/// Communities by label propagation, on the GPU, by CSR index; numbered 0, 1,
+/// 2, ... by their first node.
+///
+/// Runs until no label changes or `max_iterations` sweeps are done; 0 means ten
+/// per node, as in Grafeo. The graph must be [`GraphShape::Directed`].
+/// `deadline`, when given, is checked before every sweep.
+///
+/// [`GraphShape::Directed`]: grafeo_cuda_core::shape::GraphShape::Directed
+pub fn label_propagation(
+    graph: &GpuGraph,
+    max_iterations: u32,
+    deadline: Option<Instant>,
+) -> Result<Vec<u64>, CudaError> {
+    launch::require_directed(graph, "label_propagation")?;
+    launch::check_deadline(deadline)?;
+    let nodes = graph.num_nodes;
+    if graph.num_edges == 0 {
+        return Ok((0..u64::from(nodes)).collect());
+    }
+
+    let stream = &graph.stream;
+    let funcs = module_cache::get_or_load(&MODULE, stream.context(), PTX, &KERNELS)?;
+    let mut level = Level::upload(graph, &WeightedGraph::of(graph, "label_propagation")?)?;
+    let colors = level.color_ranges();
+    let mut labels = stream.clone_htod(&(0..nodes).collect::<Vec<u32>>())?;
+    let mut changed = stream.alloc_zeros::<u32>(1)?;
+
+    let sweeps = match max_iterations {
+        0 => u64::from(nodes) * 10,
+        limit => u64::from(limit),
+    };
+    for _ in 0..sweeps {
+        launch::check_deadline(deadline)?;
+        stream.memset_zeros(&mut changed)?;
+        for (first, items) in &colors {
+            // SAFETY: as in `move_nodes`; no two nodes of a colour are
+            // neighbours, so no node reads a label this launch writes, but its
+            // own.
+            unsafe {
+                stream
+                    .launch_builder(&funcs[0])
+                    .arg(&level.offsets)
+                    .arg(&level.targets)
+                    .arg(&level.weights)
+                    .arg(&level.order)
+                    .arg(first)
+                    .arg(items)
+                    .arg(&mut level.keys)
+                    .arg(&mut level.links)
+                    .arg(&mut labels)
+                    .arg(&mut changed)
+                    .launch(launch::thread_per_item(*items))
+            }
+            .map_err(launch::kernel_error("propagate kernel"))?;
+        }
+        if stream.clone_dtoh(&changed)?[0] == 0 {
+            break;
+        }
+    }
+    Ok(launch::number_by_first_node(&stream.clone_dtoh(&labels)?).0)
+}
