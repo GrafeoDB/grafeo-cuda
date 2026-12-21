@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use grafeo_cuda_algos::{k_truss, pagerank, triangle_counting};
+use grafeo_cuda_algos::{
+    betweenness, clustering, community, components, k_core, k_truss, pagerank, triangle_counting,
+};
 use grafeo_cuda_core::{
     CsrArrays, CudaError, GpuDevice, GpuGraph, GraphHandle, GraphRegistry, GraphShape,
 };
@@ -12,7 +14,17 @@ use grafeo_cuda_core::{
 use crate::params::{AlgorithmOutput, AlgorithmParams, ParamValue, Support};
 
 /// The algorithms the accelerator runs, by Grafeo's names.
-pub const ALGORITHMS: &[&str] = &["pagerank", "total_triangles", "ktruss"];
+pub const ALGORITHMS: &[&str] = &[
+    "pagerank",
+    "total_triangles",
+    "ktruss",
+    "clustering_coefficient",
+    "kcore",
+    "connected_components",
+    "betweenness_centrality",
+    "louvain",
+    "label_propagation",
+];
 
 /// The device and what the accelerator holds on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +127,10 @@ impl GpuAccelerator {
         params: &AlgorithmParams,
     ) -> Support {
         match check(algorithm, shape, weighted, params) {
+            Ok(Call::Louvain { .. } | Call::LabelPropagation { .. }) => Support::OptIn(format!(
+                "{algorithm} on the GPU moves nodes in another order than the CPU, so the \
+                 communities can differ"
+            )),
             Ok(_) => Support::Yes,
             Err(reason) => Support::No(reason),
         }
@@ -215,6 +231,54 @@ impl GpuAccelerator {
             Call::TotalTriangles => Ok(AlgorithmOutput::Count(
                 triangle_counting::triangle_count(graph, deadline)?.total_triangles,
             )),
+            Call::Clustering => Ok(AlgorithmOutput::Clustering(
+                clustering::clustering_coefficient(graph, deadline)?,
+            )),
+            Call::KCore { k } => {
+                let result = k_core::core_numbers(graph, deadline)?;
+                Ok(match k {
+                    None => AlgorithmOutput::NodeCounts {
+                        values: result.core_numbers,
+                        max: result.max_core,
+                    },
+                    Some(k) => AlgorithmOutput::Nodes(
+                        (0..graph.num_nodes)
+                            .filter(|&v| result.core_numbers[v as usize] >= k)
+                            .collect(),
+                    ),
+                })
+            }
+            Call::ConnectedComponents => {
+                let result = components::connected_components(graph, deadline)?;
+                Ok(AlgorithmOutput::Communities {
+                    communities: result.components,
+                    count: result.count,
+                    modularity: None,
+                })
+            }
+            Call::Betweenness { normalized } => Ok(AlgorithmOutput::NodeValues {
+                values: betweenness::betweenness_centrality(graph, normalized, deadline)?,
+                converged: true,
+                iterations: 1,
+            }),
+            Call::Louvain { resolution } => {
+                let result = community::louvain(graph, resolution, deadline)?;
+                Ok(AlgorithmOutput::Communities {
+                    communities: result.communities,
+                    count: result.count,
+                    modularity: Some(result.modularity),
+                })
+            }
+            Call::LabelPropagation { max_iterations } => {
+                let communities = community::label_propagation(graph, max_iterations, deadline)?;
+                // Numbered 0, 1, 2, ..., so the largest tells how many.
+                let count = communities.iter().max().map_or(0, |&max| max + 1);
+                Ok(AlgorithmOutput::Communities {
+                    communities,
+                    count,
+                    modularity: None,
+                })
+            }
             Call::KTruss { k: Some(k) } => Ok(AlgorithmOutput::Edges(
                 k_truss::k_truss(graph, k, deadline)?.edges,
             )),
@@ -257,6 +321,20 @@ enum Call {
     KTruss {
         k: Option<u32>,
     },
+    Clustering,
+    KCore {
+        k: Option<u32>,
+    },
+    ConnectedComponents,
+    Betweenness {
+        normalized: bool,
+    },
+    Louvain {
+        resolution: f64,
+    },
+    LabelPropagation {
+        max_iterations: u32,
+    },
 }
 
 impl Call {
@@ -272,6 +350,21 @@ impl Call {
             Call::TotalTriangles => 8 * n + 12,
             // u32 support, u8 removed mask, u32 truss numbers, one u32 counter
             Call::KTruss { .. } => 9 * m + 4,
+            // u64 triangle counts
+            Call::Clustering => 8 * n,
+            // u32 degrees, core numbers and two frontiers, one u32 counter
+            Call::KCore { .. } => 16 * n + 4,
+            // u32 parents
+            Call::ConnectedComponents => 4 * n,
+            // per source of a batch and node a u32 distance and f64 paths and
+            // dependency; f64 scores, one u32 flag
+            Call::Betweenness { .. } => {
+                20 * betweenness::batch_rows(nodes) as usize * n + 8 * n + 4
+            }
+            // the weighted graph with its hash slots; one u64 or u32 result
+            Call::Louvain { .. } | Call::LabelPropagation { .. } => {
+                community::working_bytes(nodes, entries) + 8
+            }
         }
     }
 }
@@ -293,7 +386,12 @@ fn check(
     }
     let allowed: &[&str] = match algorithm {
         "pagerank" => &["damping", "max_iterations", "tolerance", "directed"],
-        "ktruss" => &["k"],
+        "ktruss" | "kcore" => &["k"],
+        // Grafeo's CPU threading arguments mean nothing here.
+        "total_triangles" | "clustering_coefficient" => &["parallel", "parallel_threshold"],
+        "betweenness_centrality" => &["normalized"],
+        "louvain" => &["resolution"],
+        "label_propagation" => &["max_iterations"],
         _ => &[],
     };
     if let Some(unknown) = params.names().find(|name| !allowed.contains(name)) {
@@ -336,6 +434,40 @@ fn check(
         "total_triangles" => {
             needs_shape(GraphShape::Symmetric)?;
             Ok(Call::TotalTriangles)
+        }
+        "clustering_coefficient" => {
+            needs_shape(GraphShape::Symmetric)?;
+            Ok(Call::Clustering)
+        }
+        "kcore" => {
+            needs_shape(GraphShape::Symmetric)?;
+            Ok(Call::KCore {
+                k: count(params, "k", 0)?,
+            })
+        }
+        "connected_components" => {
+            needs_shape(GraphShape::Symmetric)?;
+            Ok(Call::ConnectedComponents)
+        }
+        "betweenness_centrality" => {
+            needs_shape(GraphShape::Directed)?;
+            match params.get("normalized") {
+                Some(ParamValue::Bool(normalized)) => Ok(Call::Betweenness { normalized }),
+                other => Err(format!("normalized must be a boolean, got {other:?}")),
+            }
+        }
+        "louvain" => {
+            needs_shape(GraphShape::Directed)?;
+            Ok(Call::Louvain {
+                resolution: float(params, "resolution")?,
+            })
+        }
+        "label_propagation" => {
+            needs_shape(GraphShape::Directed)?;
+            Ok(Call::LabelPropagation {
+                max_iterations: count(params, "max_iterations", 0)?
+                    .ok_or("label_propagation: max_iterations is missing")?,
+            })
         }
         _ => {
             needs_shape(GraphShape::Symmetric)?;

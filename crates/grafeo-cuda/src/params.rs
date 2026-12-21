@@ -1,6 +1,8 @@
 //! Algorithm arguments and results, in the plain form the engine passes across
 //! the accelerator boundary.
 
+use grafeo_cuda_algos::clustering::ClusteringResult;
+
 /// One argument value, as Grafeo's engine prepares it.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum ParamValue {
@@ -47,18 +49,23 @@ impl AlgorithmParams {
 /// Whether the accelerator runs a call, and if not, why (shown to the user as
 /// the reason the call ran on the CPU).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Support {
-    /// The accelerator runs it.
+    /// The accelerator runs it, with the CPU's answer.
     Yes,
+    /// The accelerator runs it, but the answer can differ from the CPU's, for
+    /// this reason: run it there only when the caller asked for the GPU.
+    OptIn(String),
     /// The accelerator does not run it, for this reason.
     No(String),
 }
 
 /// What an algorithm returns, in CSR index order.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum AlgorithmOutput {
-    /// One value per node (PageRank), with whether the iteration converged and
-    /// how many iterations ran.
+    /// One value per node (PageRank, betweenness), with whether the iteration
+    /// converged and how many iterations ran (betweenness takes one).
     NodeValues {
         /// One value per node, in CSR index order.
         values: Vec<f64>,
@@ -69,6 +76,27 @@ pub enum AlgorithmOutput {
     },
     /// A count (`total_triangles`).
     Count(u64),
+    /// Triangles and clustering coefficients (`clustering_coefficient`).
+    Clustering(ClusteringResult),
+    /// One whole number per node (`kcore` without `k`: core numbers).
+    NodeCounts {
+        /// One number per node, in CSR index order.
+        values: Vec<u32>,
+        /// The largest of them; 0 without nodes.
+        max: u32,
+    },
+    /// Nodes, ascending (`kcore` with `k`: the nodes of the k-core).
+    Nodes(Vec<u32>),
+    /// The group of every node (`connected_components`, `louvain`,
+    /// `label_propagation`).
+    Communities {
+        /// One group per node, numbered 0, 1, 2, ... by their first node.
+        communities: Vec<u64>,
+        /// Number of groups.
+        count: u64,
+        /// The partition's modularity (`louvain`).
+        modularity: Option<f64>,
+    },
     /// The truss number of every edge `(u, v, truss)` with `u < v`
     /// (`ktruss` without `k`).
     EdgeTruss {
@@ -115,6 +143,30 @@ impl PartialEq for AlgorithmOutput {
                 },
             ) => a == b && ma == mb,
             (Self::Edges(a), Self::Edges(b)) => a == b,
+            (Self::Clustering(a), Self::Clustering(b)) => {
+                let bits = |r: &ClusteringResult| -> Vec<u64> {
+                    r.coefficients.iter().map(|c| c.to_bits()).collect()
+                };
+                a.triangle_counts == b.triangle_counts
+                    && bits(a) == bits(b)
+                    && a.global_coefficient.to_bits() == b.global_coefficient.to_bits()
+            }
+            (Self::NodeCounts { values: a, max: ma }, Self::NodeCounts { values: b, max: mb }) => {
+                a == b && ma == mb
+            }
+            (Self::Nodes(a), Self::Nodes(b)) => a == b,
+            (
+                Self::Communities {
+                    communities: a,
+                    count: ca,
+                    modularity: ma,
+                },
+                Self::Communities {
+                    communities: b,
+                    count: cb,
+                    modularity: mb,
+                },
+            ) => a == b && ca == cb && ma.map(f64::to_bits) == mb.map(f64::to_bits),
             _ => false,
         }
     }

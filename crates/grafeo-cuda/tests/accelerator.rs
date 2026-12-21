@@ -53,6 +53,80 @@ fn queued_run_honours_its_deadline() {
     });
 }
 
+/// Each run states the memory it allocates: it fits a budget with exactly that
+/// much room beside the graph, and is refused with one byte less.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn working_memory_is_exact_for_every_algorithm() {
+    for (algorithm, shape, working) in MORE {
+        let csr = k4_of(shape);
+        let graph = required_bytes(csr.num_nodes, csr.targets.len() as u32, shape);
+        let run = |budget| {
+            let accelerator = GpuAccelerator::new(GpuDevice::new(0).unwrap(), budget);
+            let handle = accelerator.load_graph(k4_of(shape)).unwrap();
+            accelerator.run(handle, algorithm, &default_params(algorithm), None)
+        };
+        assert!(run(graph + working).is_ok(), "{algorithm}");
+        let refused = run(graph + working - 1).unwrap_err();
+        assert!(
+            matches!(refused, CudaError::OutOfMemory { .. }),
+            "{algorithm}: {refused}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs a CUDA device"]
+fn run_every_algorithm_on_k4() {
+    let accelerator = GpuAccelerator::new(GpuDevice::new(0).unwrap(), 1 << 20);
+    let symmetric = accelerator.load_graph(k4()).unwrap();
+    let directed = accelerator.load_graph(k4_of(GraphShape::Directed)).unwrap();
+    let run = |algorithm: &str, params: &AlgorithmParams| {
+        let handle = match MORE.iter().find(|(name, ..)| *name == algorithm) {
+            Some((_, GraphShape::Directed, _)) => directed,
+            _ => symmetric,
+        };
+        accelerator.run(handle, algorithm, params, None).unwrap()
+    };
+    let with_defaults = |algorithm: &str| run(algorithm, &default_params(algorithm));
+
+    match with_defaults("clustering_coefficient") {
+        AlgorithmOutput::Clustering(result) => {
+            assert_eq!(result.triangle_counts, [3; 4]);
+            assert_eq!(result.coefficients, [1.0; 4]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        with_defaults("kcore"),
+        AlgorithmOutput::NodeCounts {
+            values: vec![3; 4],
+            max: 3
+        }
+    );
+    let mut k = AlgorithmParams::new();
+    k.set("k", ParamValue::Int(3));
+    assert_eq!(run("kcore", &k), AlgorithmOutput::Nodes(vec![0, 1, 2, 3]));
+    k.set("k", ParamValue::Int(4));
+    assert_eq!(run("kcore", &k), AlgorithmOutput::Nodes(vec![]));
+    assert_eq!(
+        with_defaults("betweenness_centrality"),
+        AlgorithmOutput::NodeValues {
+            values: vec![0.0; 4],
+            converged: true,
+            iterations: 1
+        }
+    );
+    let one_group = |modularity| AlgorithmOutput::Communities {
+        communities: vec![0; 4],
+        count: 1,
+        modularity,
+    };
+    assert_eq!(with_defaults("connected_components"), one_group(None));
+    assert_eq!(with_defaults("louvain"), one_group(Some(0.0)));
+    assert_eq!(with_defaults("label_propagation"), one_group(None));
+}
+
 /// Regression (final review): a run's working memory was not counted, so a
 /// graph that fit the budget could still fail its run with a driver
 /// out-of-memory error instead of a budget refusal the engine falls back on.
@@ -101,7 +175,111 @@ fn yes(support: &Support) -> bool {
     matches!(support, Support::Yes)
 }
 
+/// The algorithms beside PageRank, triangles and truss, with the shape each
+/// reads and the working memory a run on K4 needs beside the graph.
+const MORE: [(&str, GraphShape, usize); 6] = [
+    ("clustering_coefficient", GraphShape::Symmetric, 8 * 4),
+    ("kcore", GraphShape::Symmetric, 16 * 4 + 4),
+    ("connected_components", GraphShape::Symmetric, 4 * 4),
+    (
+        "betweenness_centrality",
+        GraphShape::Directed,
+        20 * 16 + 8 * 4 + 4,
+    ),
+    ("louvain", GraphShape::Directed, 36 * 12 + 32 * 5 + 8),
+    (
+        "label_propagation",
+        GraphShape::Directed,
+        36 * 12 + 32 * 5 + 8,
+    ),
+];
+
+/// The arguments Grafeo prepares for them, its defaults filled in.
+fn default_params(algorithm: &str) -> AlgorithmParams {
+    let mut params = AlgorithmParams::new();
+    match algorithm {
+        "clustering_coefficient" => {
+            params.set("parallel", ParamValue::Bool(true));
+            params.set("parallel_threshold", ParamValue::Int(50));
+        }
+        "betweenness_centrality" => params.set("normalized", ParamValue::Bool(true)),
+        "louvain" => params.set("resolution", ParamValue::Float(1.0)),
+        "label_propagation" => params.set("max_iterations", ParamValue::Int(100)),
+        _ => {}
+    }
+    params
+}
+
+fn k4_of(shape: GraphShape) -> CsrArrays {
+    let pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+    from_edge_pairs(&pairs, 4, shape == GraphShape::Symmetric)
+}
+
 // ---- supports (no GPU) ----
+
+/// The community algorithms run, but only when asked for: their answer can
+/// differ from the CPU's.
+#[test]
+fn every_algorithm_is_supported_on_its_shape_only() {
+    for (algorithm, shape, _) in MORE {
+        let params = default_params(algorithm);
+        let on = |shape, weighted, params: &AlgorithmParams| {
+            GpuAccelerator::supports(algorithm, shape, weighted, params)
+        };
+        match on(shape, false, &params) {
+            Support::Yes => assert!(!["louvain", "label_propagation"].contains(&algorithm)),
+            Support::OptIn(reason) => {
+                assert!(["louvain", "label_propagation"].contains(&algorithm));
+                assert!(reason.contains(algorithm), "{reason}");
+            }
+            other => panic!("{algorithm}: {other:?}"),
+        }
+        let wrong = match shape {
+            GraphShape::Symmetric => GraphShape::Directed,
+            GraphShape::Directed => GraphShape::Symmetric,
+        };
+        assert!(matches!(on(wrong, false, &params), Support::No(_)));
+        assert!(matches!(on(shape, true, &params), Support::No(_)));
+        let mut unknown = params.clone();
+        unknown.set("key", ParamValue::Int(1));
+        assert!(matches!(on(shape, false, &unknown), Support::No(_)));
+    }
+    assert_eq!(grafeo_cuda::ALGORITHMS.len(), 3 + MORE.len());
+}
+
+/// Grafeo passes its CPU threading arguments along with every call.
+#[test]
+fn cpu_threading_arguments_do_not_decline_a_call() {
+    assert!(yes(&GpuAccelerator::supports(
+        "total_triangles",
+        GraphShape::Symmetric,
+        false,
+        &default_params("clustering_coefficient")
+    )));
+}
+
+#[test]
+fn arguments_of_the_wrong_type_or_missing_are_declined() {
+    for (algorithm, name, value) in [
+        ("betweenness_centrality", "normalized", ParamValue::Int(1)),
+        ("louvain", "resolution", ParamValue::Bool(true)),
+        ("label_propagation", "max_iterations", ParamValue::Int(-1)),
+    ] {
+        let mut params = AlgorithmParams::new();
+        let on = |params: &AlgorithmParams| {
+            GpuAccelerator::supports(algorithm, GraphShape::Directed, false, params)
+        };
+        assert!(
+            matches!(on(&params), Support::No(_)),
+            "{algorithm}: missing"
+        );
+        params.set(name, value);
+        assert!(
+            matches!(on(&params), Support::No(_)),
+            "{algorithm}: {value:?}"
+        );
+    }
+}
 
 #[test]
 fn pagerank_directed_needs_directed_shape() {
@@ -170,7 +348,7 @@ fn weighted_and_unknown_are_declined() {
         &pagerank_params()
     )));
     assert!(!yes(&GpuAccelerator::supports(
-        "louvain",
+        "closeness_centrality",
         GraphShape::Symmetric,
         false,
         &AlgorithmParams::new()
@@ -230,13 +408,13 @@ fn total_triangles_rules() {
 #[test]
 fn decline_reasons_are_given() {
     match GpuAccelerator::supports(
-        "louvain",
+        "closeness_centrality",
         GraphShape::Symmetric,
         false,
         &AlgorithmParams::new(),
     ) {
-        Support::No(reason) => assert!(reason.contains("louvain"), "{reason}"),
-        Support::Yes => panic!("louvain is not accelerated"),
+        Support::No(reason) => assert!(reason.contains("closeness_centrality"), "{reason}"),
+        other => panic!("closeness_centrality is not accelerated: {other:?}"),
     }
 }
 
@@ -334,7 +512,12 @@ fn unsupported_run_is_refused() {
     let accelerator = GpuAccelerator::shared(0).unwrap();
     let handle = accelerator.load_graph(k4()).unwrap();
     let error = accelerator
-        .run(handle, "louvain", &AlgorithmParams::new(), None)
+        .run(
+            handle,
+            "closeness_centrality",
+            &AlgorithmParams::new(),
+            None,
+        )
         .unwrap_err();
     assert!(matches!(error, CudaError::Unsupported(_)), "{error:?}");
 }
