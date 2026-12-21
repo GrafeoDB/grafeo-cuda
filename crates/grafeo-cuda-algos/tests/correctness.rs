@@ -528,9 +528,9 @@ fn assert_numbered_by_first_node(name: &str, communities: &[u64]) -> u64 {
     next
 }
 
-/// Louvain: a valid partition whose modularity is as reported and at least
-/// `share` of the CPU's.
-fn check_louvain(name: &str, cpu_store: &Db, share: f64) {
+/// Louvain: the CPU's own answer on a small graph; on a larger one a valid
+/// partition whose modularity is as reported and at least 95% of the CPU's.
+fn check_louvain(name: &str, cpu_store: &Db) {
     let csr = cpu_store.export(false);
     let gpu = upload_directed(&csr);
     let snap = cpu_store.snap();
@@ -538,6 +538,16 @@ fn check_louvain(name: &str, cpu_store: &Db, share: f64) {
         let cpu = algorithms::louvain(snap.store(), snap.view(), resolution).unwrap();
         let result = community::louvain(&gpu, resolution, None).unwrap();
         assert_eq!(result.communities.len(), csr.num_nodes as usize, "{name}");
+        if 2 * csr.targets.len() <= community::HOST_ENTRIES {
+            let ids = cpu_store.node_ids();
+            let expected: Vec<u64> = ids.iter().map(|id| cpu.communities[id]).collect();
+            assert_eq!(result.communities, expected, "{name}: communities");
+            assert_eq!(
+                result.modularity.to_bits(),
+                cpu.modularity.to_bits(),
+                "{name}: modularity"
+            );
+        }
         let count = assert_numbered_by_first_node(name, &result.communities);
         assert_eq!(result.count, count, "{name}: community count");
         let quality = modularity_of(&csr, &result.communities, resolution);
@@ -547,7 +557,7 @@ fn check_louvain(name: &str, cpu_store: &Db, share: f64) {
             result.modularity
         );
         assert!(
-            cpu.modularity <= 0.0 || quality >= share * cpu.modularity,
+            cpu.modularity <= 0.0 || quality >= 0.95 * cpu.modularity,
             "{name} (resolution {resolution}): gpu {quality} cpu {}",
             cpu.modularity
         );
@@ -1047,15 +1057,15 @@ fn planted_partition(seed: u64) -> Vec<(usize, usize)> {
 #[ignore = "needs a CUDA device"]
 fn louvain_is_as_good_as_the_cpu() {
     for (name, store) in catalog() {
-        check_louvain(name, &store, 0.95);
+        check_louvain(name, &store);
     }
-    check_louvain("messy", &messy(true, true, false), 0.95);
+    check_louvain("messy", &messy(true, true, false));
     for seed in [31, 32, 33] {
         let store = directed_db(1_000, &planted_partition(seed));
-        check_louvain("planted partition", &store, 0.95);
+        check_louvain("planted partition", &store);
     }
     let sparse = edge_list(&random_graph(2_000, 6_000, 34));
-    check_louvain("random 2000", &directed_db(2_000, &sparse), 0.95);
+    check_louvain("random 2000", &directed_db(2_000, &sparse));
 }
 
 #[test]
@@ -1114,10 +1124,13 @@ fn communities_are_repeatable() {
 #[test]
 #[ignore = "needs a CUDA device"]
 fn louvain_ends_for_any_resolution() {
-    let gpu = upload_directed(&random_graph(200, 1_000, 52));
-    for resolution in [0.0, -1.0, 1e300, f64::INFINITY, f64::NAN] {
-        let result = community::louvain(&gpu, resolution, None).unwrap();
-        assert_eq!(result.communities.len(), 200);
+    // Moved on the host, and on the GPU.
+    for (nodes, edges) in [(200, 1_000), (2_000, 20_000)] {
+        let gpu = upload_directed(&random_graph(nodes, edges, 52));
+        for resolution in [0.0, -1.0, 1e300, f64::INFINITY, f64::NAN] {
+            let result = community::louvain(&gpu, resolution, None).unwrap();
+            assert_eq!(result.communities.len(), nodes as usize);
+        }
     }
 }
 
@@ -1232,9 +1245,7 @@ proptest! {
         check_truss_decomposition("random", &raw, &gpu);
         check_structure("random", &raw, &gpu);
         check_betweenness("random", &raw);
-        // A few nodes without communities: how good a partition is depends on
-        // the order of the moves, so only its validity is checked.
-        check_louvain("random", &raw, 0.0);
+        check_louvain("random", &raw);
         check_label_propagation("random", &raw.export(false));
     }
 }

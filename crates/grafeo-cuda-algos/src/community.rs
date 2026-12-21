@@ -9,6 +9,11 @@
 //! CPU's and ties go to the smallest index, but the order of the moves differs,
 //! so the communities can differ from the CPU's. The same graph gives the same
 //! communities on every run.
+//!
+//! Moving a colour at once overshoots when there are few nodes, and launches
+//! cost more than they save there. So Louvain takes levels of up to
+//! [`HOST_ENTRIES`] entries on the host, one node at a time as the CPU does: a
+//! graph that small gets the CPU's communities.
 
 use std::time::Instant;
 
@@ -31,6 +36,10 @@ pub struct LouvainResult {
 
 pub(crate) const PTX: &str = include_str!(concat!(env!("OUT_DIR"), "/ptx/community.ptx"));
 static MODULE: module_cache::ModuleCache = module_cache::ModuleCache::new();
+/// Neighbour entries (two per edge) up to which Louvain moves the nodes of a
+/// level on the host.
+pub const HOST_ENTRIES: usize = 1 << 13;
+
 const KERNELS: [&str; 4] = [
     "propagate_kernel",
     "choose_kernel",
@@ -283,7 +292,12 @@ pub fn louvain(
     loop {
         launch::check_deadline(deadline)?;
         let level = aggregated.as_ref().unwrap_or(&weights);
-        let Some(community) = move_nodes(graph, level, resolution, deadline)? else {
+        let moved = if level.targets.len() <= HOST_ENTRIES {
+            move_nodes_on_host(level, resolution, deadline)?
+        } else {
+            move_nodes(graph, level, resolution, deadline)?
+        };
+        let Some(community) = moved else {
             break;
         };
         let (numbered, found) = launch::number_by_first_node(&community);
@@ -404,6 +418,92 @@ fn move_nodes(
         }
     }
     Ok(best)
+}
+
+/// Moves the nodes of a small level one at a time until none gains, with the
+/// rules, the order and the arithmetic of Grafeo's CPU Louvain. `None` when no
+/// node moved.
+fn move_nodes_on_host(
+    level: &WeightedGraph,
+    resolution: f64,
+    deadline: Option<Instant>,
+) -> Result<Option<Vec<u32>>, CudaError> {
+    let degrees: Vec<f64> = level.degrees().iter().map(|&d| d as f64).collect();
+    let doubled: f64 = degrees.iter().sum();
+    let mut community: Vec<usize> = (0..level.num_nodes()).collect();
+    let mut totals = degrees.clone();
+    let mut links = vec![0u64; level.num_nodes()];
+    let mut touched: Vec<usize> = Vec::new();
+
+    let mut moved = false;
+    loop {
+        launch::check_deadline(deadline)?;
+        let mut improved = false;
+        for (v, &degree) in degrees.iter().enumerate() {
+            let current = community[v];
+            for (u, weight) in level.neighbors(v).filter(|&(u, _)| u != v) {
+                let c = community[u];
+                if links[c] == 0 {
+                    touched.push(c);
+                }
+                links[c] += weight;
+            }
+            // Ascending, so on a tie the smallest index wins.
+            touched.sort_unstable();
+            let scaled = |c: usize| links[c] as f64 * doubled;
+            let mut best = current;
+            let mut best_gain = f64::NEG_INFINITY;
+            for &c in touched.iter().filter(|&&c| c != current) {
+                let gain = scaled(c) - resolution * degree * totals[c];
+                if gain > best_gain {
+                    best_gain = gain;
+                    best = c;
+                }
+            }
+            let moves = best != current
+                && move_gains(
+                    scaled(best),
+                    resolution * degree * totals[best],
+                    scaled(current),
+                    resolution * degree * (totals[current] - degree),
+                    resolution.to_bits() == 1.0_f64.to_bits(),
+                );
+            for c in touched.drain(..) {
+                links[c] = 0;
+            }
+            if moves {
+                totals[current] -= degree;
+                totals[best] += degree;
+                community[v] = best;
+                improved = true;
+            }
+        }
+        if !improved {
+            break;
+        }
+        moved = true;
+    }
+    Ok(moved.then(|| community.into_iter().map(|c| c as u32).collect()))
+}
+
+/// Whether a move gains modularity for certain: Grafeo's rule, also in
+/// `community.cu`. With `exact` the terms are whole numbers, which compare
+/// exactly below 2^53; otherwise the gain must exceed the rounding error.
+fn move_gains(
+    target_links: f64,
+    target_expected: f64,
+    stay_links: f64,
+    stay_expected: f64,
+    exact: bool,
+) -> bool {
+    let magnitude =
+        target_links.abs() + target_expected.abs() + stay_links.abs() + stay_expected.abs();
+    let rounding = if exact && magnitude < 9_007_199_254_740_992.0 {
+        0.0
+    } else {
+        4.0 * f64::EPSILON * magnitude
+    };
+    (target_links - target_expected) - (stay_links - stay_expected) > rounding
 }
 
 /// Communities by label propagation, on the GPU, by CSR index; numbered 0, 1,
