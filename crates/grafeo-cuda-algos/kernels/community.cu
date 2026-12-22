@@ -10,14 +10,20 @@
  * A node of degree d owns the slots 2 * offsets[v] .. 2 * offsets[v + 1]: twice
  * as many as it can have neighbouring communities, so probing always ends.
  *
+ * One thread takes a node, or a whole block when it is a hub, whose list would
+ * keep one thread busy long after the others are done.
+ *
  * Kernels:
- * 1. propagate_kernel: label propagation for one colour.
- * 2. choose_kernel: Louvain, the best community for each node of one colour.
+ * 1. propagate_kernel, propagate_hub_kernel: label propagation for one colour.
+ * 2. choose_kernel, choose_hub_kernel: Louvain, the best community for each
+ *    node of one colour.
  * 3. move_kernel: applies those moves and updates the community totals.
  * 4. internal_weight_kernel: the weight inside communities, both directions.
  */
 
 #define EMPTY 0xFFFFFFFFu
+/* Threads per block, as in launch.rs. */
+#define BLOCK 256
 
 /* Adds up v's links per community into its slots; self-loops only when asked. */
 __device__ void collect_links(
@@ -49,6 +55,90 @@ __device__ void collect_links(
     }
 }
 
+/* collect_links by all threads of a block together. */
+__device__ void collect_hub_links(
+    const unsigned int* __restrict__ offsets,
+    const unsigned int* __restrict__ targets,
+    const unsigned long long* __restrict__ weights,
+    const unsigned int* community,
+    unsigned int v,
+    bool self_loops,
+    unsigned int* __restrict__ keys,
+    unsigned long long* __restrict__ links
+) {
+    unsigned long long first = 2ULL * offsets[v];
+    unsigned int size = 2 * (offsets[v + 1] - offsets[v]);
+    for (unsigned int s = threadIdx.x; s < size; s += BLOCK) {
+        keys[first + s] = EMPTY;
+        links[first + s] = 0;
+    }
+    __syncthreads();
+    for (unsigned int e = offsets[v] + threadIdx.x; e < offsets[v + 1]; e += BLOCK) {
+        unsigned int u = targets[e];
+        if (u == v && !self_loops) continue;
+        unsigned int c = community[u];
+        unsigned int s = (c * 2654435761u) % size;
+        while (true) {
+            unsigned int held = atomicCAS(&keys[first + s], EMPTY, c);
+            if (held == EMPTY || held == c) break;
+            s = s + 1 == size ? 0 : s + 1;
+        }
+        atomicAdd(&links[first + s], weights[e]);
+    }
+    __syncthreads();
+}
+
+/* Whether label c with `links` beats the best one so far. */
+__device__ bool stronger(
+    unsigned long long links,
+    unsigned int c,
+    unsigned long long most,
+    unsigned int best
+) {
+    return links > most || (links == most && c < best);
+}
+
+extern "C" __global__ void propagate_hub_kernel(
+    const unsigned int* __restrict__ offsets,
+    const unsigned int* __restrict__ targets,
+    const unsigned long long* __restrict__ weights,
+    const unsigned int* __restrict__ order,
+    unsigned int first_item,
+    unsigned int* __restrict__ keys,
+    unsigned long long* __restrict__ links,
+    unsigned int* community,
+    unsigned int* __restrict__ changed
+) {
+    __shared__ unsigned int found[BLOCK];
+    __shared__ unsigned long long found_links[BLOCK];
+    unsigned int v = order[first_item + blockIdx.x];
+
+    collect_hub_links(offsets, targets, weights, community, v, true, keys, links);
+    unsigned int best = EMPTY;
+    unsigned long long most = 0;
+    for (unsigned long long s = 2ULL * offsets[v] + threadIdx.x; s < 2ULL * offsets[v + 1];
+         s += BLOCK) {
+        if (keys[s] != EMPTY && stronger(links[s], keys[s], most, best)) {
+            most = links[s];
+            best = keys[s];
+        }
+    }
+    found[threadIdx.x] = best;
+    found_links[threadIdx.x] = most;
+    __syncthreads();
+    if (threadIdx.x != 0) return;
+    for (unsigned int t = 1; t < BLOCK; t++) {
+        if (stronger(found_links[t], found[t], most, best)) {
+            most = found_links[t];
+            best = found[t];
+        }
+    }
+    if (best != community[v]) {
+        community[v] = best;
+        *changed = 1;
+    }
+}
+
 extern "C" __global__ void propagate_kernel(
     const unsigned int* __restrict__ offsets,
     const unsigned int* __restrict__ targets,
@@ -71,7 +161,7 @@ extern "C" __global__ void propagate_kernel(
     unsigned long long most = 0;
     for (unsigned long long s = 2ULL * offsets[v]; s < 2ULL * offsets[v + 1]; s++) {
         if (keys[s] == EMPTY) continue;
-        if (links[s] > most || (links[s] == most && keys[s] < best)) {
+        if (stronger(links[s], keys[s], most, best)) {
             most = links[s];
             best = keys[s];
         }
@@ -152,6 +242,75 @@ extern "C" __global__ void choose_kernel(
     double stay_expected = __dmul_rn(pull, __dsub_rn((double)totals[current], degree));
     if (move_gains(best_links, best_expected, stay_links, stay_expected, resolution == 1.0)) {
         choice[v] = best;
+    }
+}
+
+/* A community to move to; `community` is EMPTY when there is none. */
+struct Move {
+    unsigned int community;
+    double gain;
+    double links;
+    double expected;
+};
+
+__device__ bool better(
+    const double gain,
+    const unsigned int c,
+    const double best_gain,
+    const unsigned int best
+) {
+    return c != EMPTY && (best == EMPTY || gain > best_gain || (gain == best_gain && c < best));
+}
+
+extern "C" __global__ void choose_hub_kernel(
+    const unsigned int* __restrict__ offsets,
+    const unsigned int* __restrict__ targets,
+    const unsigned long long* __restrict__ weights,
+    const unsigned long long* __restrict__ degrees,
+    const unsigned int* __restrict__ order,
+    unsigned int first_item,
+    double doubled_weight,
+    double resolution,
+    const unsigned int* __restrict__ community,
+    const unsigned long long* __restrict__ totals,
+    unsigned int* __restrict__ keys,
+    unsigned long long* __restrict__ links,
+    unsigned int* __restrict__ choice
+) {
+    __shared__ Move found[BLOCK];
+    __shared__ double stay_links;
+    unsigned int v = order[first_item + blockIdx.x];
+    unsigned int current = community[v];
+    if (threadIdx.x == 0) stay_links = 0.0;
+
+    collect_hub_links(offsets, targets, weights, community, v, false, keys, links);
+    double degree = (double)degrees[v];
+    double pull = __dmul_rn(resolution, degree);
+    Move best = {EMPTY, 0.0, 0.0, 0.0};
+    for (unsigned long long s = 2ULL * offsets[v] + threadIdx.x; s < 2ULL * offsets[v + 1];
+         s += BLOCK) {
+        unsigned int c = keys[s];
+        if (c == EMPTY) continue;
+        double scaled = __dmul_rn((double)links[s], doubled_weight);
+        if (c == current) {
+            stay_links = scaled;
+            continue;
+        }
+        double expected = __dmul_rn(pull, (double)totals[c]);
+        double gain = __dsub_rn(scaled, expected);
+        if (better(gain, c, best.gain, best.community)) best = {c, gain, scaled, expected};
+    }
+    found[threadIdx.x] = best;
+    __syncthreads();
+    if (threadIdx.x != 0) return;
+    for (unsigned int t = 1; t < BLOCK; t++) {
+        if (better(found[t].gain, found[t].community, best.gain, best.community)) best = found[t];
+    }
+    choice[v] = current;
+    if (best.community == EMPTY) return;
+    double stay_expected = __dmul_rn(pull, __dsub_rn((double)totals[current], degree));
+    if (move_gains(best.links, best.expected, stay_links, stay_expected, resolution == 1.0)) {
+        choice[v] = best.community;
     }
 }
 

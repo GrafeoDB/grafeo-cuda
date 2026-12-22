@@ -1,23 +1,28 @@
 /**
- * K-truss decomposition via iterative edge peeling.
+ * K-truss by edge peeling.
  *
- * Two kernels:
- * 1. edge_triangle_support_kernel: for each edge (u,v) in the CSR, count
- *    triangles containing it by intersecting sorted neighbor lists of u and v.
- *    Only counts w where (u,w) and (v,w) both exist and neither is removed.
+ * An undirected edge u < v is its CSR entry in u's list: support, state and
+ * truss number live there, and the entry in v's list is unused.
  *
- * 2. edge_filter_kernel: mark edges with support < threshold as removed.
- *    Returns the number of edges removed in this iteration (via atomic counter).
+ * 1. triangle_support_kernel counts the triangles of every edge, once.
+ * 2. mark_kernel marks the live edges with too few triangles and gives them
+ *    their truss number.
+ * 3. unsupport_kernel takes the triangles of the marked edges off the live
+ *    ones.
+ * 4. remove_kernel turns marked edges into removed ones.
  *
- * Host-side iteration: compute support, filter, repeat until no edges removed.
- * Removed edges are tracked via a boolean mask (0 = active, 1 = removed).
+ * The host repeats 2 to 4 until nothing is marked. All counts are integers:
+ * atomics give the same result whatever order the threads run in.
+ *
+ * Input: symmetric CSR with strictly increasing neighbour lists.
  */
 
-/**
- * Binary search for value in sorted array[lo..hi).
- * Returns 1 if found, 0 if not.
- */
-__device__ int binary_search(
+#define LIVE 0
+#define MARKED 1
+#define REMOVED 2
+
+/* First index in arr[lo..hi) with arr[index] >= value. */
+__device__ unsigned int lower_bound(
     const unsigned int* __restrict__ arr,
     unsigned int lo,
     unsigned int hi,
@@ -25,105 +30,143 @@ __device__ int binary_search(
 ) {
     while (lo < hi) {
         unsigned int mid = lo + (hi - lo) / 2;
-        if (arr[mid] == value) return 1;
         if (arr[mid] < value) lo = mid + 1;
         else hi = mid;
     }
-    return 0;
+    return lo;
 }
 
-/**
- * Compute triangle support for each edge.
- *
- * For edge at CSR position idx (connecting u to targets[idx]=v),
- * support[idx] = number of nodes w such that:
- *   - (u,w) exists and is not removed
- *   - (v,w) exists and is not removed
- *
- * Uses merge-intersection of sorted neighbor lists (same as triangle counting).
- * Skips removed edges in the intersection.
- */
-extern "C" __global__ void edge_triangle_support_kernel(
+/* The node whose neighbour list holds CSR entry `entry`: the last u with
+ * offsets[u] <= entry. */
+__device__ unsigned int source_of(
+    const unsigned int* __restrict__ offsets,
+    unsigned int num_nodes,
+    unsigned int entry
+) {
+    unsigned int lo = 0, hi = num_nodes;
+    while (hi - lo > 1) {
+        unsigned int mid = lo + (hi - lo) / 2;
+        if (offsets[mid] <= entry) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
+/* The entry that stands for the edge of `entry`, which goes from u to w. */
+__device__ unsigned int edge_of(
     const unsigned int* __restrict__ offsets,
     const unsigned int* __restrict__ targets,
-    const unsigned char* __restrict__ removed,
-    unsigned int num_nodes,
-    unsigned int* __restrict__ support
+    unsigned int entry,
+    unsigned int u,
+    unsigned int w
 ) {
-    unsigned int u = blockIdx.x * blockDim.x + threadIdx.x;
-    if (u >= num_nodes) return;
-
-    unsigned int u_start = offsets[u];
-    unsigned int u_end = offsets[u + 1];
-
-    for (unsigned int idx = u_start; idx < u_end; idx++) {
-        if (removed[idx]) continue;
-
-        unsigned int v = targets[idx];
-        /* Only process one direction: u < v to avoid double-counting */
-        if (v <= u) continue;
-
-        unsigned int v_start = offsets[v];
-        unsigned int v_end = offsets[v + 1];
-
-        unsigned int count = 0;
-
-        /* Merge-intersect sorted neighbor lists of u and v */
-        unsigned int j = u_start;
-        unsigned int k = v_start;
-
-        while (j < u_end && k < v_end) {
-            if (removed[j]) { j++; continue; }
-            if (removed[k]) { k++; continue; }
-
-            unsigned int nu = targets[j];
-            unsigned int nv = targets[k];
-
-            if (nu == nv) {
-                count++;
-                j++;
-                k++;
-            } else if (nu < nv) {
-                j++;
-            } else {
-                k++;
-            }
-        }
-
-        /* Write support for this edge (u->v direction) */
-        support[idx] = count;
-
-        /* Also write support for the reverse edge (v->u) via binary search */
-        for (unsigned int r = v_start; r < v_end; r++) {
-            if (targets[r] == u && !removed[r]) {
-                support[r] = count;
-                break;
-            }
-        }
-    }
+    if (u < w) return entry;
+    return lower_bound(targets, offsets[w], offsets[w + 1], u);
 }
 
-/**
- * Mark edges with support below threshold as removed, recording `label` as the
- * truss number of each edge removed now (k - 1 while peeling for k).
- * Returns count of newly removed edges via atomic counter (an integer count,
- * the same whatever order the threads add in).
- */
-extern "C" __global__ void edge_filter_kernel(
+/* One thread per entry u < v: finds each triangle u < v < w once and counts it
+ * for its three edges. */
+extern "C" __global__ void triangle_support_kernel(
+    const unsigned int* __restrict__ offsets,
+    const unsigned int* __restrict__ targets,
+    unsigned int num_nodes,
+    unsigned int num_edges,
+    unsigned int* __restrict__ support
+) {
+    unsigned int entry = blockIdx.x * blockDim.x + threadIdx.x;
+    if (entry >= num_edges) return;
+
+    unsigned int v = targets[entry];
+    unsigned int u = source_of(offsets, num_nodes, entry);
+    if (v <= u) return;
+
+    unsigned int a = entry + 1, a_end = offsets[u + 1];
+    unsigned int b_end = offsets[v + 1];
+    unsigned int b = lower_bound(targets, offsets[v], b_end, v + 1);
+    if (a_end - a > b_end - b) {
+        unsigned int t = a; a = b; b = t;
+        t = a_end; a_end = b_end; b_end = t;
+    }
+
+    unsigned int found = 0;
+    for (; a < a_end; a++) {
+        unsigned int w = targets[a];
+        b = lower_bound(targets, b, b_end, w);
+        if (b == b_end) break;
+        if (targets[b] == w) {
+            found++;
+            atomicAdd(&support[a], 1);
+            atomicAdd(&support[b], 1);
+        }
+    }
+    if (found > 0) atomicAdd(&support[entry], found);
+}
+
+extern "C" __global__ void mark_kernel(
+    const unsigned int* __restrict__ offsets,
+    const unsigned int* __restrict__ targets,
     const unsigned int* __restrict__ support,
-    unsigned char* __restrict__ removed,
-    unsigned int* __restrict__ truss,
+    unsigned int num_nodes,
     unsigned int num_edges,
     unsigned int threshold,
     unsigned int label,
-    unsigned int* __restrict__ removed_count
+    unsigned char* __restrict__ state,
+    unsigned int* __restrict__ truss,
+    unsigned int* __restrict__ marked
 ) {
-    unsigned int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= num_edges) return;
+    unsigned int entry = blockIdx.x * blockDim.x + threadIdx.x;
+    if (entry >= num_edges) return;
+    if (state[entry] != LIVE || support[entry] >= threshold) return;
+    if (targets[entry] <= source_of(offsets, num_nodes, entry)) return;
 
-    if (!removed[idx] && support[idx] < threshold) {
-        removed[idx] = 1;
-        truss[idx] = label;
-        atomicAdd(removed_count, 1);
+    state[entry] = MARKED;
+    truss[entry] = label;
+    atomicAdd(marked, 1);
+}
+
+/* One thread per marked edge. A triangle with several marked edges is taken off
+ * by the marked edge with the smallest entry. */
+extern "C" __global__ void unsupport_kernel(
+    const unsigned int* __restrict__ offsets,
+    const unsigned int* __restrict__ targets,
+    const unsigned char* __restrict__ state,
+    unsigned int num_nodes,
+    unsigned int num_edges,
+    unsigned int* __restrict__ support
+) {
+    unsigned int entry = blockIdx.x * blockDim.x + threadIdx.x;
+    if (entry >= num_edges || state[entry] != MARKED) return;
+
+    /* a walks the shorter list, x's; b searches the longer one, y's. */
+    unsigned int x = source_of(offsets, num_nodes, entry), y = targets[entry];
+    if (offsets[x + 1] - offsets[x] > offsets[y + 1] - offsets[y]) {
+        unsigned int t = x; x = y; y = t;
     }
+    unsigned int a_end = offsets[x + 1], b_end = offsets[y + 1];
+    unsigned int b = offsets[y];
+
+    for (unsigned int a = offsets[x]; a < a_end; a++) {
+        unsigned int w = targets[a];
+        b = lower_bound(targets, b, b_end, w);
+        if (b == b_end) break;
+        if (targets[b] != w) continue;
+
+        unsigned int e = edge_of(offsets, targets, a, x, w);
+        unsigned char e_state = state[e];
+        if (e_state == REMOVED || (e_state == MARKED && e < entry)) continue;
+        unsigned int f = edge_of(offsets, targets, b, y, w);
+        unsigned char f_state = state[f];
+        if (f_state == REMOVED || (f_state == MARKED && f < entry)) continue;
+
+        if (e_state == LIVE) atomicSub(&support[e], 1);
+        if (f_state == LIVE) atomicSub(&support[f], 1);
+    }
+}
+
+extern "C" __global__ void remove_kernel(
+    unsigned int num_edges,
+    unsigned char* __restrict__ state
+) {
+    unsigned int entry = blockIdx.x * blockDim.x + threadIdx.x;
+    if (entry < num_edges && state[entry] == MARKED) state[entry] = REMOVED;
 }

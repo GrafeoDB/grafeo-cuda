@@ -1249,3 +1249,95 @@ proptest! {
         check_label_propagation("random", &raw.export(false));
     }
 }
+
+/// An R-MAT graph with the Graph500 probabilities: a few very large hubs.
+fn hub_graph(scale: u32, edges: usize, symmetric: bool) -> CsrArrays {
+    let mut state = 7u64;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let pairs: Vec<(u32, u32)> = (0..edges)
+        .map(|_| {
+            (0..scale).fold((0, 0), |(u, v), _| {
+                let (down, right) = match random() % 100 {
+                    0..57 => (0, 0),
+                    57..76 => (0, 1),
+                    76..95 => (1, 0),
+                    _ => (1, 1),
+                };
+                (u * 2 + down, v * 2 + right)
+            })
+        })
+        .collect();
+    from_edge_pairs(&pairs, 1 << scale, symmetric)
+}
+
+fn in_seconds(seconds: u64) -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(seconds)
+}
+
+/// Regression: every peeling pass recounted all triangles with one thread per
+/// node, so a graph with a few very large hubs took hours.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn truss_decomposition_is_fast_on_hubs() {
+    let csr = hub_graph(16, 1 << 20, true);
+    let gpu = GpuGraph::from_csr_arrays(csr.clone(), &device()).unwrap();
+    let deadline = Some(in_seconds(10));
+    let result = k_truss::truss_decomposition(&gpu, deadline).unwrap();
+    assert_eq!(result.edges.len(), csr.targets.len() / 2);
+    let top = k_truss::k_truss(&gpu, result.max_truss, deadline).unwrap();
+    let expected: Vec<_> = result
+        .edges
+        .iter()
+        .filter(|edge| edge.2 == result.max_truss)
+        .map(|&(u, v, _)| (u, v))
+        .collect();
+    assert_eq!(top.edges, expected);
+}
+
+/// Regression: one thread added up a hub's links, so Louvain took 20 times as
+/// long as the CPU on a graph with a few very large hubs.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn louvain_is_fast_on_hubs() {
+    let gpu = upload_directed(&hub_graph(16, 1 << 20, false));
+    let result = community::louvain(&gpu, 1.0, Some(in_seconds(3))).unwrap();
+    assert!(result.modularity > 0.05, "{}", result.modularity);
+    assert_eq!(result, community::louvain(&gpu, 1.0, None).unwrap());
+}
+
+/// A hub ends with the label most of its links have, the smallest on a tie.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn label_propagation_settles_hubs_on_their_strongest_label() {
+    // Hub 0 links to 3,000 nodes in cliques of 3, 4 and 5, the last ones twice.
+    let mut edges = Vec::new();
+    let mut next = 1;
+    while next < 3_000 {
+        for size in [3, 4, 5] {
+            for a in next..next + size {
+                edges.push((0, a));
+                if size == 5 {
+                    edges.push((0, a));
+                }
+                edges.extend((a + 1..next + size).flat_map(|b| [(a, b); 3]));
+            }
+            next += size;
+        }
+    }
+    let gpu = upload_directed(&from_edge_pairs(&edges, next, false));
+    let labels = community::label_propagation(&gpu, 0, None).unwrap();
+    let mut links: HashMap<u64, u32> = HashMap::new();
+    for &(a, b) in &edges {
+        if a == 0 {
+            *links.entry(labels[b as usize]).or_default() += 1;
+        }
+    }
+    let most = links.values().max().unwrap();
+    assert_eq!(links[&labels[0]], *most);
+    assert!(links.len() > 100, "the cliques kept their own labels");
+}

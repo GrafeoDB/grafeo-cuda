@@ -348,7 +348,7 @@ impl Call {
             Call::PageRank { .. } => 20 * n + 8 * n.div_ceil(256) + 16,
             // u32 forward counts, u32 prefix sums (n + 1), one u64 result
             Call::TotalTriangles => 8 * n + 12,
-            // u32 support, u8 removed mask, u32 truss numbers, one u32 counter
+            // u32 support, u8 state, u32 truss numbers, one u32 counter
             Call::KTruss { .. } => 9 * m + 4,
             // u64 triangle counts
             Call::Clustering => 8 * n,

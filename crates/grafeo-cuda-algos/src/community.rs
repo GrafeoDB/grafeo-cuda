@@ -17,7 +17,7 @@
 
 use std::time::Instant;
 
-use cudarc::driver::{CudaSlice, PushKernelArg};
+use cudarc::driver::{CudaSlice, LaunchConfig, PushKernelArg};
 use grafeo_cuda_core::error::CudaError;
 use grafeo_cuda_core::gpu_graph::GpuGraph;
 
@@ -40,12 +40,42 @@ static MODULE: module_cache::ModuleCache = module_cache::ModuleCache::new();
 /// level on the host.
 pub const HOST_ENTRIES: usize = 1 << 13;
 
-const KERNELS: [&str; 4] = [
+/// Neighbours from which a node gets a block of threads instead of one.
+const HUB_ENTRIES: u32 = 256;
+
+const KERNELS: [&str; 6] = [
     "propagate_kernel",
     "choose_kernel",
     "move_kernel",
     "internal_weight_kernel",
+    "propagate_hub_kernel",
+    "choose_hub_kernel",
 ];
+
+/// The nodes of one colour in [`Level::order`], hubs last.
+struct Color {
+    first: u32,
+    items: u32,
+    hubs: u32,
+}
+
+impl Color {
+    /// First item and launch for the nodes one thread takes; `None` without any.
+    fn small(&self) -> Option<(u32, u32, LaunchConfig)> {
+        let items = self.items - self.hubs;
+        (items > 0).then(|| (self.first, items, launch::thread_per_item(items)))
+    }
+
+    /// First item and launch for the hubs, a block each; `None` without any.
+    fn hubs(&self) -> Option<(u32, LaunchConfig)> {
+        (self.hubs > 0).then(|| {
+            (
+                self.first + self.items - self.hubs,
+                launch::thread_per_item(self.hubs * launch::THREADS_PER_BLOCK),
+            )
+        })
+    }
+}
 
 /// An undirected graph with whole-number weights, on the host. Every edge is in
 /// both ends' lists; lists are sorted and hold each neighbour once.
@@ -221,7 +251,7 @@ struct Level {
     targets: CudaSlice<u32>,
     weights: CudaSlice<u64>,
     order: CudaSlice<u32>,
-    starts: Vec<u32>,
+    colors: Vec<Color>,
     keys: CudaSlice<u32>,
     links: CudaSlice<u64>,
 }
@@ -230,25 +260,31 @@ impl Level {
     /// `host` must have at least one edge (empty buffers are rejected).
     fn upload(graph: &GpuGraph, host: &WeightedGraph) -> Result<Self, CudaError> {
         let stream = &graph.stream;
-        let (order, starts) = host.colors();
+        let (mut order, starts) = host.colors();
+        let is_hub =
+            |v: u32| host.offsets[v as usize + 1] - host.offsets[v as usize] >= HUB_ENTRIES;
+        let colors = starts
+            .windows(2)
+            .map(|range| {
+                let nodes = &mut order[range[0] as usize..range[1] as usize];
+                nodes.sort_by_key(|&v| is_hub(v));
+                Color {
+                    first: range[0],
+                    items: range[1] - range[0],
+                    hubs: nodes.iter().filter(|&&v| is_hub(v)).count() as u32,
+                }
+            })
+            .collect();
         let slots = 2 * host.targets.len();
         Ok(Self {
             offsets: stream.clone_htod(&host.offsets)?,
             targets: stream.clone_htod(&host.targets)?,
             weights: stream.clone_htod(&host.weights)?,
             order: stream.clone_htod(&order)?,
-            starts,
+            colors,
             keys: stream.alloc_zeros::<u32>(slots)?,
             links: stream.alloc_zeros::<u64>(slots)?,
         })
-    }
-
-    /// First item and item count of each colour (none is empty).
-    fn color_ranges(&self) -> Vec<(u32, u32)> {
-        self.starts
-            .windows(2)
-            .map(|range| (range[0], range[1] - range[0]))
-            .collect()
     }
 }
 
@@ -328,7 +364,6 @@ fn move_nodes(
     let stream = &graph.stream;
     let funcs = module_cache::get_or_load(&MODULE, stream.context(), PTX, &KERNELS)?;
     let mut level = Level::upload(graph, host)?;
-    let colors = level.color_ranges();
     let nodes = host.num_nodes() as u32;
 
     let host_degrees = host.degrees();
@@ -379,40 +414,60 @@ fn move_nodes(
         }
         best_quality = Some(quality);
 
-        for (first, items) in &colors {
-            let config = launch::thread_per_item(*items);
+        for color in &level.colors {
             // SAFETY: order lists each node once; keys and links hold two slots
-            // per entry, which the kernel splits by the node's own offsets; the
+            // per entry, which the kernels split by the node's own offsets; the
             // other arrays hold one entry per node.
             unsafe {
-                stream
-                    .launch_builder(&funcs[1])
-                    .arg(&level.offsets)
-                    .arg(&level.targets)
-                    .arg(&level.weights)
-                    .arg(&degrees)
-                    .arg(&level.order)
-                    .arg(first)
-                    .arg(items)
-                    .arg(&doubled)
-                    .arg(&resolution)
-                    .arg(&community)
-                    .arg(&totals)
-                    .arg(&mut level.keys)
-                    .arg(&mut level.links)
-                    .arg(&mut choice)
-                    .launch(config)
-                    .map_err(launch::kernel_error("choose kernel"))?;
+                if let Some((first, items, config)) = color.small() {
+                    stream
+                        .launch_builder(&funcs[1])
+                        .arg(&level.offsets)
+                        .arg(&level.targets)
+                        .arg(&level.weights)
+                        .arg(&degrees)
+                        .arg(&level.order)
+                        .arg(&first)
+                        .arg(&items)
+                        .arg(&doubled)
+                        .arg(&resolution)
+                        .arg(&community)
+                        .arg(&totals)
+                        .arg(&mut level.keys)
+                        .arg(&mut level.links)
+                        .arg(&mut choice)
+                        .launch(config)
+                        .map_err(launch::kernel_error("choose kernel"))?;
+                }
+                if let Some((first, config)) = color.hubs() {
+                    stream
+                        .launch_builder(&funcs[5])
+                        .arg(&level.offsets)
+                        .arg(&level.targets)
+                        .arg(&level.weights)
+                        .arg(&degrees)
+                        .arg(&level.order)
+                        .arg(&first)
+                        .arg(&doubled)
+                        .arg(&resolution)
+                        .arg(&community)
+                        .arg(&totals)
+                        .arg(&mut level.keys)
+                        .arg(&mut level.links)
+                        .arg(&mut choice)
+                        .launch(config)
+                        .map_err(launch::kernel_error("choose hub kernel"))?;
+                }
                 stream
                     .launch_builder(&funcs[2])
                     .arg(&degrees)
                     .arg(&level.order)
-                    .arg(first)
-                    .arg(items)
+                    .arg(&color.first)
+                    .arg(&color.items)
                     .arg(&choice)
                     .arg(&mut community)
                     .arg(&mut totals)
-                    .launch(config)
+                    .launch(launch::thread_per_item(color.items))
                     .map_err(launch::kernel_error("move kernel"))?;
             }
         }
@@ -529,7 +584,6 @@ pub fn label_propagation(
     let stream = &graph.stream;
     let funcs = module_cache::get_or_load(&MODULE, stream.context(), PTX, &KERNELS)?;
     let mut level = Level::upload(graph, &WeightedGraph::of(graph, "label_propagation")?)?;
-    let colors = level.color_ranges();
     let mut labels = stream.clone_htod(&(0..nodes).collect::<Vec<u32>>())?;
     let mut changed = stream.alloc_zeros::<u32>(1)?;
 
@@ -540,26 +594,43 @@ pub fn label_propagation(
     for _ in 0..sweeps {
         launch::check_deadline(deadline)?;
         stream.memset_zeros(&mut changed)?;
-        for (first, items) in &colors {
+        for color in &level.colors {
             // SAFETY: as in `move_nodes`; no two nodes of a colour are
-            // neighbours, so no node reads a label this launch writes, but its
-            // own.
+            // neighbours, so no node reads a label these launches write, but
+            // its own.
             unsafe {
-                stream
-                    .launch_builder(&funcs[0])
-                    .arg(&level.offsets)
-                    .arg(&level.targets)
-                    .arg(&level.weights)
-                    .arg(&level.order)
-                    .arg(first)
-                    .arg(items)
-                    .arg(&mut level.keys)
-                    .arg(&mut level.links)
-                    .arg(&mut labels)
-                    .arg(&mut changed)
-                    .launch(launch::thread_per_item(*items))
+                if let Some((first, items, config)) = color.small() {
+                    stream
+                        .launch_builder(&funcs[0])
+                        .arg(&level.offsets)
+                        .arg(&level.targets)
+                        .arg(&level.weights)
+                        .arg(&level.order)
+                        .arg(&first)
+                        .arg(&items)
+                        .arg(&mut level.keys)
+                        .arg(&mut level.links)
+                        .arg(&mut labels)
+                        .arg(&mut changed)
+                        .launch(config)
+                        .map_err(launch::kernel_error("propagate kernel"))?;
+                }
+                if let Some((first, config)) = color.hubs() {
+                    stream
+                        .launch_builder(&funcs[4])
+                        .arg(&level.offsets)
+                        .arg(&level.targets)
+                        .arg(&level.weights)
+                        .arg(&level.order)
+                        .arg(&first)
+                        .arg(&mut level.keys)
+                        .arg(&mut level.links)
+                        .arg(&mut labels)
+                        .arg(&mut changed)
+                        .launch(config)
+                        .map_err(launch::kernel_error("propagate hub kernel"))?;
+                }
             }
-            .map_err(launch::kernel_error("propagate kernel"))?;
         }
         if stream.clone_dtoh(&changed)?[0] == 0 {
             break;

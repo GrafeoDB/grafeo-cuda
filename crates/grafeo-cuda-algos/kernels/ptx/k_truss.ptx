@@ -10,223 +10,534 @@
 .target sm_70
 .address_size 64
 
-	// .globl	edge_triangle_support_kernel
+	// .globl	triangle_support_kernel
 
-.visible .entry edge_triangle_support_kernel(
-	.param .u64 edge_triangle_support_kernel_param_0,
-	.param .u64 edge_triangle_support_kernel_param_1,
-	.param .u64 edge_triangle_support_kernel_param_2,
-	.param .u32 edge_triangle_support_kernel_param_3,
-	.param .u64 edge_triangle_support_kernel_param_4
+.visible .entry triangle_support_kernel(
+	.param .u64 triangle_support_kernel_param_0,
+	.param .u64 triangle_support_kernel_param_1,
+	.param .u32 triangle_support_kernel_param_2,
+	.param .u32 triangle_support_kernel_param_3,
+	.param .u64 triangle_support_kernel_param_4
 )
 {
-	.reg .pred 	%p<19>;
-	.reg .b16 	%rs<9>;
-	.reg .b32 	%r<49>;
-	.reg .b64 	%rd<37>;
+	.reg .pred 	%p<18>;
+	.reg .b32 	%r<84>;
+	.reg .b64 	%rd<35>;
 
 
-	ld.param.u64 	%rd9, [edge_triangle_support_kernel_param_0];
-	ld.param.u64 	%rd10, [edge_triangle_support_kernel_param_1];
-	ld.param.u64 	%rd11, [edge_triangle_support_kernel_param_2];
-	ld.param.u32 	%r27, [edge_triangle_support_kernel_param_3];
-	ld.param.u64 	%rd12, [edge_triangle_support_kernel_param_4];
-	cvta.to.global.u64 	%rd1, %rd12;
-	cvta.to.global.u64 	%rd2, %rd10;
-	cvta.to.global.u64 	%rd3, %rd11;
-	cvta.to.global.u64 	%rd4, %rd9;
-	mov.u32 	%r28, %ntid.x;
-	mov.u32 	%r29, %ctaid.x;
-	mov.u32 	%r30, %tid.x;
-	mad.lo.s32 	%r1, %r29, %r28, %r30;
-	setp.ge.u32 	%p1, %r1, %r27;
-	@%p1 bra 	$L__BB0_21;
+	ld.param.u64 	%rd8, [triangle_support_kernel_param_0];
+	ld.param.u64 	%rd9, [triangle_support_kernel_param_1];
+	ld.param.u32 	%r69, [triangle_support_kernel_param_2];
+	ld.param.u32 	%r36, [triangle_support_kernel_param_3];
+	ld.param.u64 	%rd10, [triangle_support_kernel_param_4];
+	cvta.to.global.u64 	%rd1, %rd10;
+	cvta.to.global.u64 	%rd2, %rd8;
+	cvta.to.global.u64 	%rd3, %rd9;
+	mov.u32 	%r37, %ntid.x;
+	mov.u32 	%r38, %ctaid.x;
+	mov.u32 	%r39, %tid.x;
+	mad.lo.s32 	%r1, %r38, %r37, %r39;
+	setp.ge.u32 	%p1, %r1, %r36;
+	@%p1 bra 	$L__BB0_19;
 
-	mul.wide.u32 	%rd13, %r1, 4;
-	add.s64 	%rd14, %rd4, %rd13;
-	add.s32 	%r31, %r1, 1;
-	mul.wide.u32 	%rd15, %r31, 4;
-	add.s64 	%rd16, %rd4, %rd15;
-	ld.global.nc.u32 	%r2, [%rd16];
-	ld.global.nc.u32 	%r3, [%rd14];
-	setp.ge.u32 	%p2, %r3, %r2;
-	@%p2 bra 	$L__BB0_21;
+	cvt.u64.u32 	%rd4, %r1;
+	mul.wide.u32 	%rd11, %r1, 4;
+	add.s64 	%rd12, %rd3, %rd11;
+	ld.global.nc.u32 	%r41, [%rd12];
+	cvt.u64.u32 	%rd5, %r41;
+	setp.lt.u32 	%p2, %r69, 2;
+	mov.u32 	%r72, 0;
+	@%p2 bra 	$L__BB0_4;
 
-	mov.u32 	%r40, %r3;
+	mov.u32 	%r72, 0;
+	mov.u32 	%r70, %r69;
 
 $L__BB0_3:
-	cvt.u64.u32 	%rd5, %r40;
-	add.s64 	%rd17, %rd3, %rd5;
-	ld.global.nc.u8 	%rs1, [%rd17];
-	setp.ne.s16 	%p3, %rs1, 0;
-	@%p3 bra 	$L__BB0_20;
+	shr.u32 	%r43, %r69, 1;
+	add.s32 	%r44, %r43, %r72;
+	mul.wide.u32 	%rd13, %r44, 4;
+	add.s64 	%rd14, %rd2, %rd13;
+	ld.global.nc.u32 	%r45, [%rd14];
+	setp.le.u32 	%p3, %r45, %r1;
+	selp.b32 	%r72, %r44, %r72, %p3;
+	selp.b32 	%r70, %r70, %r44, %p3;
+	sub.s32 	%r69, %r70, %r72;
+	setp.gt.u32 	%p4, %r69, 1;
+	@%p4 bra 	$L__BB0_3;
 
-	shl.b64 	%rd18, %rd5, 2;
-	add.s64 	%rd19, %rd2, %rd18;
-	ld.global.nc.u32 	%r5, [%rd19];
-	setp.le.u32 	%p4, %r5, %r1;
-	@%p4 bra 	$L__BB0_20;
+$L__BB0_4:
+	cvt.u32.u64 	%r46, %rd5;
+	setp.le.u32 	%p5, %r46, %r72;
+	@%p5 bra 	$L__BB0_19;
 
-	add.s32 	%r33, %r5, 1;
-	mul.wide.u32 	%rd20, %r33, 4;
-	add.s64 	%rd21, %rd4, %rd20;
-	ld.global.nc.u32 	%r6, [%rd21];
-	mul.wide.u32 	%rd22, %r5, 4;
-	add.s64 	%rd23, %rd4, %rd22;
-	ld.global.nc.u32 	%r48, [%rd23];
-	setp.ge.u32 	%p5, %r48, %r6;
-	mov.u32 	%r44, 0;
-	@%p5 bra 	$L__BB0_15;
+	add.s32 	%r48, %r72, 1;
+	mul.wide.u32 	%rd15, %r48, 4;
+	add.s64 	%rd16, %rd2, %rd15;
+	ld.global.nc.u32 	%r9, [%rd16];
+	add.s32 	%r10, %r46, 1;
+	mul.wide.u32 	%rd17, %r10, 4;
+	add.s64 	%rd18, %rd2, %rd17;
+	shl.b64 	%rd19, %rd5, 2;
+	add.s64 	%rd20, %rd2, %rd19;
+	ld.global.nc.u32 	%r75, [%rd20];
+	ld.global.nc.u32 	%r12, [%rd18];
+	setp.le.u32 	%p6, %r12, %r75;
+	@%p6 bra 	$L__BB0_8;
 
-	mov.u32 	%r44, 0;
-	mov.u32 	%r46, %r48;
-	mov.u32 	%r45, %r3;
+	mov.u32 	%r73, %r12;
 
 $L__BB0_7:
-	cvt.u64.u32 	%rd6, %r45;
-	add.s64 	%rd24, %rd3, %rd6;
-	ld.global.nc.u8 	%rs3, [%rd24];
-	setp.eq.s16 	%p6, %rs3, 0;
-	@%p6 bra 	$L__BB0_9;
+	sub.s32 	%r49, %r73, %r75;
+	shr.u32 	%r50, %r49, 1;
+	add.s32 	%r51, %r50, %r75;
+	mul.wide.u32 	%rd21, %r51, 4;
+	add.s64 	%rd22, %rd3, %rd21;
+	ld.global.nc.u32 	%r52, [%rd22];
+	setp.lt.u32 	%p7, %r52, %r10;
+	add.s32 	%r53, %r51, 1;
+	selp.b32 	%r75, %r53, %r75, %p7;
+	selp.b32 	%r73, %r73, %r51, %p7;
+	setp.gt.u32 	%p8, %r73, %r75;
+	@%p8 bra 	$L__BB0_7;
 
-	add.s32 	%r45, %r45, 1;
-	bra.uni 	$L__BB0_14;
+$L__BB0_8:
+	add.s32 	%r55, %r1, 1;
+	sub.s32 	%r56, %r12, %r75;
+	sub.s32 	%r57, %r9, %r55;
+	setp.gt.u32 	%p9, %r57, %r56;
+	selp.b32 	%r78, %r75, %r55, %p9;
+	selp.b32 	%r19, %r12, %r9, %p9;
+	selp.b32 	%r20, %r9, %r12, %p9;
+	selp.b32 	%r81, %r55, %r75, %p9;
+	setp.ge.u32 	%p10, %r78, %r19;
+	mov.u32 	%r83, 0;
+	@%p10 bra 	$L__BB0_17;
 
-$L__BB0_9:
-	cvt.u64.u32 	%rd7, %r46;
-	add.s64 	%rd25, %rd3, %rd7;
-	ld.global.nc.u8 	%rs5, [%rd25];
-	setp.eq.s16 	%p7, %rs5, 0;
-	@%p7 bra 	$L__BB0_11;
+	mov.u32 	%r83, 0;
 
-	add.s32 	%r46, %r46, 1;
-	bra.uni 	$L__BB0_14;
+$L__BB0_10:
+	cvt.u64.u32 	%rd6, %r78;
+	mul.wide.u32 	%rd23, %r78, 4;
+	add.s64 	%rd24, %rd3, %rd23;
+	ld.global.nc.u32 	%r25, [%rd24];
+	setp.le.u32 	%p11, %r20, %r81;
+	@%p11 bra 	$L__BB0_13;
 
-$L__BB0_11:
-	shl.b64 	%rd26, %rd6, 2;
-	add.s64 	%rd27, %rd2, %rd26;
-	shl.b64 	%rd28, %rd7, 2;
-	add.s64 	%rd29, %rd2, %rd28;
-	ld.global.nc.u32 	%r13, [%rd29];
-	ld.global.nc.u32 	%r14, [%rd27];
-	setp.eq.s32 	%p8, %r14, %r13;
-	@%p8 bra 	$L__BB0_13;
-	bra.uni 	$L__BB0_12;
-
-$L__BB0_13:
-	add.s32 	%r44, %r44, 1;
-	add.s32 	%r45, %r45, 1;
-	add.s32 	%r46, %r46, 1;
-	bra.uni 	$L__BB0_14;
+	mov.u32 	%r79, %r20;
 
 $L__BB0_12:
-	setp.lt.u32 	%p9, %r14, %r13;
-	selp.u32 	%r35, 1, 0, %p9;
-	add.s32 	%r45, %r45, %r35;
-	setp.ge.u32 	%p10, %r14, %r13;
-	selp.u32 	%r36, 1, 0, %p10;
-	add.s32 	%r46, %r46, %r36;
+	sub.s32 	%r59, %r79, %r81;
+	shr.u32 	%r60, %r59, 1;
+	add.s32 	%r61, %r60, %r81;
+	mul.wide.u32 	%rd25, %r61, 4;
+	add.s64 	%rd26, %rd3, %rd25;
+	ld.global.nc.u32 	%r62, [%rd26];
+	setp.lt.u32 	%p12, %r62, %r25;
+	add.s32 	%r63, %r61, 1;
+	selp.b32 	%r81, %r63, %r81, %p12;
+	selp.b32 	%r79, %r79, %r61, %p12;
+	setp.gt.u32 	%p13, %r79, %r81;
+	@%p13 bra 	$L__BB0_12;
 
-$L__BB0_14:
-	setp.lt.u32 	%p11, %r46, %r6;
-	setp.lt.u32 	%p12, %r45, %r2;
-	and.pred  	%p13, %p12, %p11;
-	@%p13 bra 	$L__BB0_7;
+$L__BB0_13:
+	setp.eq.s32 	%p14, %r81, %r20;
+	@%p14 bra 	$L__BB0_17;
 
-$L__BB0_15:
-	add.s64 	%rd31, %rd1, %rd18;
-	st.global.u32 	[%rd31], %r44;
-	@%p5 bra 	$L__BB0_20;
+	cvt.u64.u32 	%rd7, %r81;
+	mul.wide.u32 	%rd27, %r81, 4;
+	add.s64 	%rd28, %rd3, %rd27;
+	ld.global.nc.u32 	%r64, [%rd28];
+	setp.ne.s32 	%p15, %r64, %r25;
+	@%p15 bra 	$L__BB0_16;
+
+	add.s32 	%r83, %r83, 1;
+	shl.b64 	%rd29, %rd6, 2;
+	add.s64 	%rd30, %rd1, %rd29;
+	atom.global.add.u32 	%r65, [%rd30], 1;
+	shl.b64 	%rd31, %rd7, 2;
+	add.s64 	%rd32, %rd1, %rd31;
+	atom.global.add.u32 	%r66, [%rd32], 1;
 
 $L__BB0_16:
-	cvt.u64.u32 	%rd8, %r48;
-	mul.wide.u32 	%rd32, %r48, 4;
-	add.s64 	%rd33, %rd2, %rd32;
-	ld.global.nc.u32 	%r37, [%rd33];
-	setp.ne.s32 	%p15, %r37, %r1;
-	@%p15 bra 	$L__BB0_18;
+	cvt.u32.u64 	%r67, %rd6;
+	add.s32 	%r78, %r67, 1;
+	setp.lt.u32 	%p16, %r78, %r19;
+	@%p16 bra 	$L__BB0_10;
 
-	add.s64 	%rd34, %rd3, %rd8;
-	ld.global.nc.u8 	%rs7, [%rd34];
-	setp.eq.s16 	%p16, %rs7, 0;
-	@%p16 bra 	$L__BB0_19;
+$L__BB0_17:
+	setp.eq.s32 	%p17, %r83, 0;
+	@%p17 bra 	$L__BB0_19;
 
-$L__BB0_18:
-	cvt.u32.u64 	%r38, %rd8;
-	add.s32 	%r48, %r38, 1;
-	setp.lt.u32 	%p17, %r48, %r6;
-	@%p17 bra 	$L__BB0_16;
-	bra.uni 	$L__BB0_20;
+	shl.b64 	%rd33, %rd4, 2;
+	add.s64 	%rd34, %rd1, %rd33;
+	atom.global.add.u32 	%r68, [%rd34], %r83;
 
 $L__BB0_19:
-	shl.b64 	%rd35, %rd8, 2;
-	add.s64 	%rd36, %rd1, %rd35;
-	st.global.u32 	[%rd36], %r44;
-
-$L__BB0_20:
-	cvt.u32.u64 	%r39, %rd5;
-	add.s32 	%r40, %r39, 1;
-	setp.lt.u32 	%p18, %r40, %r2;
-	@%p18 bra 	$L__BB0_3;
-
-$L__BB0_21:
 	ret;
 
 }
-	// .globl	edge_filter_kernel
-.visible .entry edge_filter_kernel(
-	.param .u64 edge_filter_kernel_param_0,
-	.param .u64 edge_filter_kernel_param_1,
-	.param .u64 edge_filter_kernel_param_2,
-	.param .u32 edge_filter_kernel_param_3,
-	.param .u32 edge_filter_kernel_param_4,
-	.param .u32 edge_filter_kernel_param_5,
-	.param .u64 edge_filter_kernel_param_6
+	// .globl	mark_kernel
+.visible .entry mark_kernel(
+	.param .u64 mark_kernel_param_0,
+	.param .u64 mark_kernel_param_1,
+	.param .u64 mark_kernel_param_2,
+	.param .u32 mark_kernel_param_3,
+	.param .u32 mark_kernel_param_4,
+	.param .u32 mark_kernel_param_5,
+	.param .u32 mark_kernel_param_6,
+	.param .u64 mark_kernel_param_7,
+	.param .u64 mark_kernel_param_8,
+	.param .u64 mark_kernel_param_9
 )
 {
-	.reg .pred 	%p<4>;
+	.reg .pred 	%p<8>;
 	.reg .b16 	%rs<3>;
-	.reg .b32 	%r<10>;
-	.reg .b64 	%rd<15>;
+	.reg .b32 	%r<28>;
+	.reg .b64 	%rd<23>;
 
 
-	ld.param.u64 	%rd3, [edge_filter_kernel_param_0];
-	ld.param.u64 	%rd4, [edge_filter_kernel_param_1];
-	ld.param.u64 	%rd5, [edge_filter_kernel_param_2];
-	ld.param.u32 	%r4, [edge_filter_kernel_param_3];
-	ld.param.u32 	%r2, [edge_filter_kernel_param_4];
-	ld.param.u32 	%r3, [edge_filter_kernel_param_5];
-	ld.param.u64 	%rd6, [edge_filter_kernel_param_6];
-	mov.u32 	%r5, %ntid.x;
-	mov.u32 	%r6, %ctaid.x;
-	mov.u32 	%r7, %tid.x;
-	mad.lo.s32 	%r1, %r6, %r5, %r7;
-	setp.ge.u32 	%p1, %r1, %r4;
-	@%p1 bra 	$L__BB1_4;
+	ld.param.u64 	%rd4, [mark_kernel_param_0];
+	ld.param.u64 	%rd5, [mark_kernel_param_1];
+	ld.param.u64 	%rd6, [mark_kernel_param_2];
+	ld.param.u32 	%r24, [mark_kernel_param_3];
+	ld.param.u32 	%r13, [mark_kernel_param_4];
+	ld.param.u32 	%r11, [mark_kernel_param_5];
+	ld.param.u32 	%r12, [mark_kernel_param_6];
+	ld.param.u64 	%rd7, [mark_kernel_param_7];
+	ld.param.u64 	%rd8, [mark_kernel_param_8];
+	ld.param.u64 	%rd9, [mark_kernel_param_9];
+	mov.u32 	%r14, %ntid.x;
+	mov.u32 	%r15, %ctaid.x;
+	mov.u32 	%r16, %tid.x;
+	mad.lo.s32 	%r1, %r15, %r14, %r16;
+	setp.ge.u32 	%p1, %r1, %r13;
+	@%p1 bra 	$L__BB1_8;
 
-	cvta.to.global.u64 	%rd7, %rd4;
+	cvta.to.global.u64 	%rd10, %rd7;
 	cvt.u64.u32 	%rd1, %r1;
-	add.s64 	%rd2, %rd7, %rd1;
+	add.s64 	%rd2, %rd10, %rd1;
 	ld.global.u8 	%rs1, [%rd2];
 	setp.ne.s16 	%p2, %rs1, 0;
-	@%p2 bra 	$L__BB1_4;
+	@%p2 bra 	$L__BB1_8;
 
-	cvta.to.global.u64 	%rd8, %rd3;
-	shl.b64 	%rd9, %rd1, 2;
-	add.s64 	%rd10, %rd8, %rd9;
-	ld.global.nc.u32 	%r8, [%rd10];
-	setp.ge.u32 	%p3, %r8, %r2;
-	@%p3 bra 	$L__BB1_4;
+	cvta.to.global.u64 	%rd11, %rd6;
+	shl.b64 	%rd12, %rd1, 2;
+	add.s64 	%rd13, %rd11, %rd12;
+	ld.global.nc.u32 	%r17, [%rd13];
+	setp.ge.u32 	%p3, %r17, %r11;
+	@%p3 bra 	$L__BB1_8;
+
+	cvta.to.global.u64 	%rd14, %rd5;
+	add.s64 	%rd16, %rd14, %rd12;
+	ld.global.nc.u32 	%r2, [%rd16];
+	setp.lt.u32 	%p4, %r24, 2;
+	mov.u32 	%r27, 0;
+	@%p4 bra 	$L__BB1_6;
+
+	cvta.to.global.u64 	%rd3, %rd4;
+	mov.u32 	%r27, 0;
+	mov.u32 	%r25, %r24;
+
+$L__BB1_5:
+	shr.u32 	%r20, %r24, 1;
+	add.s32 	%r21, %r20, %r27;
+	mul.wide.u32 	%rd17, %r21, 4;
+	add.s64 	%rd18, %rd3, %rd17;
+	ld.global.nc.u32 	%r22, [%rd18];
+	setp.le.u32 	%p5, %r22, %r1;
+	selp.b32 	%r27, %r21, %r27, %p5;
+	selp.b32 	%r25, %r25, %r21, %p5;
+	sub.s32 	%r24, %r25, %r27;
+	setp.gt.u32 	%p6, %r24, 1;
+	@%p6 bra 	$L__BB1_5;
+
+$L__BB1_6:
+	setp.le.u32 	%p7, %r2, %r27;
+	@%p7 bra 	$L__BB1_8;
 
 	mov.u16 	%rs2, 1;
 	st.global.u8 	[%rd2], %rs2;
-	cvta.to.global.u64 	%rd11, %rd5;
-	add.s64 	%rd13, %rd11, %rd9;
-	st.global.u32 	[%rd13], %r3;
-	cvta.to.global.u64 	%rd14, %rd6;
-	atom.global.add.u32 	%r9, [%rd14], 1;
+	cvta.to.global.u64 	%rd19, %rd8;
+	add.s64 	%rd21, %rd19, %rd12;
+	st.global.u32 	[%rd21], %r12;
+	cvta.to.global.u64 	%rd22, %rd9;
+	atom.global.add.u32 	%r23, [%rd22], 1;
 
-$L__BB1_4:
+$L__BB1_8:
+	ret;
+
+}
+	// .globl	unsupport_kernel
+.visible .entry unsupport_kernel(
+	.param .u64 unsupport_kernel_param_0,
+	.param .u64 unsupport_kernel_param_1,
+	.param .u64 unsupport_kernel_param_2,
+	.param .u32 unsupport_kernel_param_3,
+	.param .u32 unsupport_kernel_param_4,
+	.param .u64 unsupport_kernel_param_5
+)
+{
+	.reg .pred 	%p<34>;
+	.reg .b16 	%rs<9>;
+	.reg .b32 	%r<102>;
+	.reg .b64 	%rd<61>;
+
+
+	ld.param.u64 	%rd17, [unsupport_kernel_param_0];
+	ld.param.u64 	%rd18, [unsupport_kernel_param_1];
+	ld.param.u64 	%rd19, [unsupport_kernel_param_2];
+	ld.param.u32 	%r85, [unsupport_kernel_param_3];
+	ld.param.u32 	%r40, [unsupport_kernel_param_4];
+	ld.param.u64 	%rd20, [unsupport_kernel_param_5];
+	cvta.to.global.u64 	%rd1, %rd20;
+	cvta.to.global.u64 	%rd2, %rd17;
+	cvta.to.global.u64 	%rd3, %rd18;
+	cvta.to.global.u64 	%rd4, %rd19;
+	mov.u32 	%r41, %ntid.x;
+	mov.u32 	%r42, %ctaid.x;
+	mov.u32 	%r43, %tid.x;
+	mad.lo.s32 	%r1, %r42, %r41, %r43;
+	setp.ge.u32 	%p1, %r1, %r40;
+	@%p1 bra 	$L__BB2_27;
+
+	cvt.u64.u32 	%rd5, %r1;
+	add.s64 	%rd21, %rd4, %rd5;
+	ld.global.nc.u8 	%rs3, [%rd21];
+	setp.ne.s16 	%p2, %rs3, 1;
+	@%p2 bra 	$L__BB2_27;
+
+	setp.lt.u32 	%p3, %r85, 2;
+	mov.u32 	%r88, 0;
+	@%p3 bra 	$L__BB2_5;
+
+	mov.u32 	%r88, 0;
+	mov.u32 	%r86, %r85;
+
+$L__BB2_4:
+	shr.u32 	%r46, %r85, 1;
+	add.s32 	%r47, %r46, %r88;
+	mul.wide.u32 	%rd22, %r47, 4;
+	add.s64 	%rd23, %rd2, %rd22;
+	ld.global.nc.u32 	%r48, [%rd23];
+	setp.le.u32 	%p4, %r48, %r1;
+	selp.b32 	%r88, %r47, %r88, %p4;
+	selp.b32 	%r86, %r86, %r47, %p4;
+	sub.s32 	%r85, %r86, %r88;
+	setp.gt.u32 	%p5, %r85, 1;
+	@%p5 bra 	$L__BB2_4;
+
+$L__BB2_5:
+	add.s32 	%r49, %r88, 1;
+	mul.wide.u32 	%rd24, %r49, 4;
+	add.s64 	%rd25, %rd2, %rd24;
+	mul.wide.u32 	%rd26, %r88, 4;
+	add.s64 	%rd27, %rd2, %rd26;
+	ld.global.nc.u32 	%r50, [%rd27];
+	ld.global.nc.u32 	%r51, [%rd25];
+	sub.s32 	%r52, %r51, %r50;
+	shl.b64 	%rd28, %rd5, 2;
+	add.s64 	%rd29, %rd3, %rd28;
+	ld.global.nc.u32 	%r53, [%rd29];
+	add.s32 	%r54, %r53, 1;
+	mul.wide.u32 	%rd30, %r54, 4;
+	add.s64 	%rd31, %rd2, %rd30;
+	mul.wide.u32 	%rd32, %r53, 4;
+	add.s64 	%rd33, %rd2, %rd32;
+	ld.global.nc.u32 	%r55, [%rd33];
+	ld.global.nc.u32 	%r56, [%rd31];
+	sub.s32 	%r57, %r56, %r55;
+	setp.gt.u32 	%p6, %r52, %r57;
+	selp.b32 	%r9, %r53, %r88, %p6;
+	selp.b32 	%r10, %r88, %r53, %p6;
+	add.s32 	%r58, %r9, 1;
+	mul.wide.u32 	%rd34, %r58, 4;
+	add.s64 	%rd35, %rd2, %rd34;
+	add.s32 	%r59, %r10, 1;
+	mul.wide.u32 	%rd36, %r59, 4;
+	add.s64 	%rd37, %rd2, %rd36;
+	ld.global.nc.u32 	%r11, [%rd37];
+	mul.wide.u32 	%rd38, %r10, 4;
+	add.s64 	%rd6, %rd2, %rd38;
+	mul.wide.u32 	%rd39, %r9, 4;
+	add.s64 	%rd40, %rd2, %rd39;
+	ld.global.nc.u32 	%r89, [%rd40];
+	ld.global.nc.u32 	%r13, [%rd35];
+	setp.ge.u32 	%p7, %r89, %r13;
+	@%p7 bra 	$L__BB2_27;
+
+	ld.global.nc.u32 	%r93, [%rd6];
+
+$L__BB2_7:
+	cvt.u64.u32 	%rd59, %r89;
+	mul.wide.u32 	%rd41, %r89, 4;
+	add.s64 	%rd42, %rd3, %rd41;
+	ld.global.nc.u32 	%r60, [%rd42];
+	cvt.u64.u32 	%rd9, %r60;
+	setp.le.u32 	%p8, %r11, %r93;
+	@%p8 bra 	$L__BB2_10;
+
+	mov.u32 	%r91, %r11;
+
+$L__BB2_9:
+	sub.s32 	%r61, %r91, %r93;
+	shr.u32 	%r62, %r61, 1;
+	add.s32 	%r63, %r62, %r93;
+	mul.wide.u32 	%rd43, %r63, 4;
+	add.s64 	%rd44, %rd3, %rd43;
+	ld.global.nc.u32 	%r64, [%rd44];
+	cvt.u32.u64 	%r65, %rd9;
+	setp.lt.u32 	%p9, %r64, %r65;
+	add.s32 	%r66, %r63, 1;
+	selp.b32 	%r93, %r66, %r93, %p9;
+	selp.b32 	%r91, %r91, %r63, %p9;
+	setp.gt.u32 	%p10, %r91, %r93;
+	@%p10 bra 	$L__BB2_9;
+
+$L__BB2_10:
+	setp.eq.s32 	%p11, %r93, %r11;
+	@%p11 bra 	$L__BB2_27;
+
+	cvt.u32.u64 	%r67, %rd9;
+	cvt.u64.u32 	%rd60, %r93;
+	mul.wide.u32 	%rd45, %r93, 4;
+	add.s64 	%rd46, %rd3, %rd45;
+	ld.global.nc.u32 	%r68, [%rd46];
+	setp.ne.s32 	%p12, %r68, %r67;
+	@%p12 bra 	$L__BB2_26;
+
+	setp.lt.u32 	%p13, %r9, %r67;
+	shl.b64 	%rd47, %rd9, 2;
+	add.s64 	%rd11, %rd2, %rd47;
+	add.s32 	%r71, %r67, 1;
+	mul.wide.u32 	%rd48, %r71, 4;
+	add.s64 	%rd12, %rd2, %rd48;
+	mov.u32 	%r96, %r89;
+	@%p13 bra 	$L__BB2_16;
+
+	ld.global.nc.u32 	%r96, [%rd11];
+	ld.global.nc.u32 	%r94, [%rd12];
+	setp.le.u32 	%p14, %r94, %r96;
+	@%p14 bra 	$L__BB2_15;
+
+$L__BB2_14:
+	sub.s32 	%r72, %r94, %r96;
+	shr.u32 	%r73, %r72, 1;
+	add.s32 	%r74, %r73, %r96;
+	mul.wide.u32 	%rd49, %r74, 4;
+	add.s64 	%rd50, %rd3, %rd49;
+	ld.global.nc.u32 	%r75, [%rd50];
+	setp.lt.u32 	%p15, %r75, %r9;
+	add.s32 	%r76, %r74, 1;
+	selp.b32 	%r96, %r76, %r96, %p15;
+	selp.b32 	%r94, %r94, %r74, %p15;
+	setp.gt.u32 	%p16, %r94, %r96;
+	@%p16 bra 	$L__BB2_14;
+
+$L__BB2_15:
+	cvt.u64.u32 	%rd59, %r96;
+
+$L__BB2_16:
+	add.s64 	%rd51, %rd4, %rd59;
+	ld.global.nc.u8 	%rs1, [%rd51];
+	setp.eq.s16 	%p17, %rs1, 2;
+	setp.eq.s16 	%p18, %rs1, 1;
+	setp.lt.u32 	%p19, %r96, %r1;
+	and.pred  	%p20, %p19, %p18;
+	or.pred  	%p21, %p17, %p20;
+	@%p21 bra 	$L__BB2_26;
+
+	setp.lt.u32 	%p22, %r10, %r67;
+	mov.u32 	%r100, %r93;
+	@%p22 bra 	$L__BB2_21;
+
+	ld.global.nc.u32 	%r100, [%rd11];
+	ld.global.nc.u32 	%r98, [%rd12];
+	setp.le.u32 	%p23, %r98, %r100;
+	@%p23 bra 	$L__BB2_20;
+
+$L__BB2_19:
+	sub.s32 	%r78, %r98, %r100;
+	shr.u32 	%r79, %r78, 1;
+	add.s32 	%r80, %r79, %r100;
+	mul.wide.u32 	%rd52, %r80, 4;
+	add.s64 	%rd53, %rd3, %rd52;
+	ld.global.nc.u32 	%r81, [%rd53];
+	setp.lt.u32 	%p24, %r81, %r10;
+	add.s32 	%r82, %r80, 1;
+	selp.b32 	%r100, %r82, %r100, %p24;
+	selp.b32 	%r98, %r98, %r80, %p24;
+	setp.gt.u32 	%p25, %r98, %r100;
+	@%p25 bra 	$L__BB2_19;
+
+$L__BB2_20:
+	cvt.u64.u32 	%rd60, %r100;
+
+$L__BB2_21:
+	add.s64 	%rd54, %rd4, %rd60;
+	ld.global.nc.u8 	%rs2, [%rd54];
+	setp.eq.s16 	%p26, %rs2, 2;
+	setp.eq.s16 	%p27, %rs2, 1;
+	setp.lt.u32 	%p28, %r100, %r1;
+	and.pred  	%p29, %p28, %p27;
+	or.pred  	%p30, %p26, %p29;
+	@%p30 bra 	$L__BB2_26;
+
+	setp.ne.s16 	%p31, %rs1, 0;
+	@%p31 bra 	$L__BB2_24;
+
+	shl.b64 	%rd55, %rd59, 2;
+	add.s64 	%rd56, %rd1, %rd55;
+	atom.global.add.u32 	%r83, [%rd56], -1;
+
+$L__BB2_24:
+	setp.ne.s16 	%p32, %rs2, 0;
+	@%p32 bra 	$L__BB2_26;
+
+	shl.b64 	%rd57, %rd60, 2;
+	add.s64 	%rd58, %rd1, %rd57;
+	atom.global.add.u32 	%r84, [%rd58], -1;
+
+$L__BB2_26:
+	add.s32 	%r89, %r89, 1;
+	setp.lt.u32 	%p33, %r89, %r13;
+	@%p33 bra 	$L__BB2_7;
+
+$L__BB2_27:
+	ret;
+
+}
+	// .globl	remove_kernel
+.visible .entry remove_kernel(
+	.param .u32 remove_kernel_param_0,
+	.param .u64 remove_kernel_param_1
+)
+{
+	.reg .pred 	%p<3>;
+	.reg .b16 	%rs<3>;
+	.reg .b32 	%r<6>;
+	.reg .b64 	%rd<5>;
+
+
+	ld.param.u32 	%r2, [remove_kernel_param_0];
+	ld.param.u64 	%rd2, [remove_kernel_param_1];
+	mov.u32 	%r3, %ctaid.x;
+	mov.u32 	%r4, %ntid.x;
+	mov.u32 	%r5, %tid.x;
+	mad.lo.s32 	%r1, %r3, %r4, %r5;
+	setp.ge.u32 	%p1, %r1, %r2;
+	@%p1 bra 	$L__BB3_3;
+
+	cvta.to.global.u64 	%rd3, %rd2;
+	cvt.u64.u32 	%rd4, %r1;
+	add.s64 	%rd1, %rd3, %rd4;
+	ld.global.u8 	%rs1, [%rd1];
+	setp.ne.s16 	%p2, %rs1, 1;
+	@%p2 bra 	$L__BB3_3;
+
+	mov.u16 	%rs2, 2;
+	st.global.u8 	[%rd1], %rs2;
+
+$L__BB3_3:
 	ret;
 
 }

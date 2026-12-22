@@ -9,10 +9,8 @@
 //!
 //! Both read the simple undirected graph ([`GraphShape::Symmetric`](grafeo_cuda_core::shape::GraphShape::Symmetric)).
 //!
-//! Two CUDA kernels:
-//! 1. `edge_triangle_support_kernel`: compute per-edge triangle support
-//! 2. `edge_filter_kernel`: remove edges below the threshold, recording their
-//!    truss number
+//! The triangles of every edge are counted once; each pass then takes the
+//! triangles of the edges it removes off the edges that stay.
 
 use std::time::Instant;
 
@@ -51,45 +49,67 @@ static MODULE: module_cache::ModuleCache = module_cache::ModuleCache::new();
 
 const ALGORITHM: &str = "ktruss";
 
-/// Peeling state on the device: per-entry support, removed mask and truss
-/// number, kept across rounds of the decomposition.
+/// Peeling state on the device, kept across rounds of the decomposition. An
+/// edge `u < v` is its CSR entry in `u`'s list; the other entry is unused.
 struct Peeling<'a> {
     graph: &'a GpuGraph,
-    support_func: CudaFunction,
-    filter_func: CudaFunction,
+    mark: CudaFunction,
+    unsupport: CudaFunction,
+    remove: CudaFunction,
     support: CudaSlice<u32>,
-    removed: CudaSlice<u8>,
+    state: CudaSlice<u8>,
     truss: CudaSlice<u32>,
-    removed_count: CudaSlice<u32>,
-    node_config: LaunchConfig,
-    edge_config: LaunchConfig,
+    marked: CudaSlice<u32>,
+    config: LaunchConfig,
 }
 
 impl<'a> Peeling<'a> {
-    /// `graph` must have at least one edge entry (empty grids are rejected).
+    /// Counts the triangles of every edge. `graph` must have at least one edge
+    /// entry (empty grids are rejected).
     fn new(graph: &'a GpuGraph) -> Result<Self, CudaError> {
+        let stream = &graph.stream;
         let funcs = module_cache::get_or_load(
             &MODULE,
-            graph.stream.context(),
+            stream.context(),
             PTX,
-            &["edge_triangle_support_kernel", "edge_filter_kernel"],
+            &[
+                "triangle_support_kernel",
+                "mark_kernel",
+                "unsupport_kernel",
+                "remove_kernel",
+            ],
         )?;
         let entries = graph.num_edges as usize;
+        let config = launch::thread_per_item(graph.num_edges);
+        let mut support = stream.alloc_zeros::<u32>(entries)?;
+        // SAFETY: the CSR was validated on transfer (sorted lists, targets in
+        // range); support holds one entry per CSR entry.
+        unsafe {
+            stream
+                .launch_builder(&funcs[0])
+                .arg(&graph.offsets)
+                .arg(&graph.targets)
+                .arg(&graph.num_nodes)
+                .arg(&graph.num_edges)
+                .arg(&mut support)
+                .launch(config)
+        }
+        .map_err(launch::kernel_error("triangle support kernel"))?;
         Ok(Self {
             graph,
-            support_func: funcs[0].clone(),
-            filter_func: funcs[1].clone(),
-            support: graph.stream.alloc_zeros::<u32>(entries)?,
-            removed: graph.stream.alloc_zeros::<u8>(entries)?,
-            truss: graph.stream.alloc_zeros::<u32>(entries)?,
-            removed_count: graph.stream.alloc_zeros::<u32>(1)?,
-            node_config: launch::thread_per_item(graph.num_nodes),
-            edge_config: launch::thread_per_item(graph.num_edges),
+            mark: funcs[1].clone(),
+            unsupport: funcs[2].clone(),
+            remove: funcs[3].clone(),
+            support,
+            state: stream.alloc_zeros::<u8>(entries)?,
+            truss: stream.alloc_zeros::<u32>(entries)?,
+            marked: stream.alloc_zeros::<u32>(1)?,
+            config,
         })
     }
 
     /// Peels with `threshold` until a pass removes nothing, labelling removed
-    /// entries `label`. Returns `(passes, entries removed)`.
+    /// edges `label`. Returns `(passes, edges removed)`.
     fn peel(
         &mut self,
         threshold: u32,
@@ -99,47 +119,59 @@ impl<'a> Peeling<'a> {
         let graph = self.graph;
         let stream = &graph.stream;
         let mut passes = 0u32;
-        let mut removed_total = 0u64;
+        let mut removed = 0u64;
         loop {
             launch::check_deadline(deadline)?;
-            stream.memset_zeros(&mut self.support)?;
-            // SAFETY: the CSR was validated on transfer, so every target indexes
-            // offsets; support and removed hold one entry per CSR entry.
+            stream.memset_zeros(&mut self.marked)?;
+            // SAFETY: support, state and truss hold num_edges entries; marked
+            // one.
             unsafe {
                 stream
-                    .launch_builder(&self.support_func)
+                    .launch_builder(&self.mark)
                     .arg(&graph.offsets)
                     .arg(&graph.targets)
-                    .arg(&self.removed)
-                    .arg(&graph.num_nodes)
-                    .arg(&mut self.support)
-                    .launch(self.node_config)
-            }
-            .map_err(|e| CudaError::Kernel(format!("support kernel failed: {e}")))?;
-
-            stream.memset_zeros(&mut self.removed_count)?;
-            // SAFETY: support, removed and truss hold num_edges entries;
-            // removed_count one.
-            unsafe {
-                stream
-                    .launch_builder(&self.filter_func)
                     .arg(&self.support)
-                    .arg(&mut self.removed)
-                    .arg(&mut self.truss)
+                    .arg(&graph.num_nodes)
                     .arg(&graph.num_edges)
                     .arg(&threshold)
                     .arg(&label)
-                    .arg(&mut self.removed_count)
-                    .launch(self.edge_config)
+                    .arg(&mut self.state)
+                    .arg(&mut self.truss)
+                    .arg(&mut self.marked)
+                    .launch(self.config)
             }
-            .map_err(|e| CudaError::Kernel(format!("filter kernel failed: {e}")))?;
+            .map_err(launch::kernel_error("mark kernel"))?;
 
             passes += 1;
-            let removed_now = stream.clone_dtoh(&self.removed_count)?[0];
-            if removed_now == 0 {
-                return Ok((passes, removed_total));
+            let marked = stream.clone_dtoh(&self.marked)?[0];
+            if marked == 0 {
+                return Ok((passes, removed));
             }
-            removed_total += u64::from(removed_now);
+            removed += u64::from(marked);
+
+            // SAFETY: as above; the graph is symmetric, so every edge has its
+            // entry in both lists.
+            unsafe {
+                stream
+                    .launch_builder(&self.unsupport)
+                    .arg(&graph.offsets)
+                    .arg(&graph.targets)
+                    .arg(&self.state)
+                    .arg(&graph.num_nodes)
+                    .arg(&graph.num_edges)
+                    .arg(&mut self.support)
+                    .launch(self.config)
+            }
+            .map_err(launch::kernel_error("unsupport kernel"))?;
+            // SAFETY: state holds num_edges entries.
+            unsafe {
+                stream
+                    .launch_builder(&self.remove)
+                    .arg(&graph.num_edges)
+                    .arg(&mut self.state)
+                    .launch(self.config)
+            }
+            .map_err(launch::kernel_error("remove kernel"))?;
         }
     }
 
@@ -185,14 +217,14 @@ pub fn k_truss(
     let mut peeling = Peeling::new(graph)?;
     let (iterations, _) = peeling.peel(k - 2, k - 1, deadline)?;
 
-    let removed = graph.stream.clone_dtoh(&peeling.removed)?;
+    let state = graph.stream.clone_dtoh(&peeling.state)?;
     let (offsets, targets) = peeling.host_csr()?;
     let mut edges = Vec::new();
     for u in 0..graph.num_nodes {
         for idx in offsets[u as usize] as usize..offsets[u as usize + 1] as usize {
             let v = targets[idx];
             // Only emit each undirected edge once (u < v)
-            if v > u && removed[idx] == 0 {
+            if v > u && state[idx] == 0 {
                 edges.push((u, v));
             }
         }
@@ -227,7 +259,7 @@ pub fn truss_decomposition(
     }
 
     let mut peeling = Peeling::new(graph)?;
-    let mut live = u64::from(graph.num_edges);
+    let mut live = u64::from(graph.num_edges / 2);
     let mut k = 3u32;
     while live > 0 {
         let (_, removed) = peeling.peel(k - 2, k - 1, deadline)?;
