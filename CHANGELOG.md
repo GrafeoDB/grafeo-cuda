@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.6.4] - 2026-12-21
+## [0.6.4] - 2026-12-22
 
 Algorithm release: six more algorithms run on the GPU, graphs can stay there between calls, answers are tested against Grafeo 0.6.4's CPU algorithms, and the version now follows Grafeo's. Rust code must be updated for new signatures (see Changed). In Python, `GpuGraph.from_csr` refuses self-loops and duplicate entries unless `directed=True`, and PageRank results change in the last digits.
 
@@ -10,8 +10,8 @@ Algorithm release: six more algorithms run on the GPU, graphs can stay there bet
 
 - **Clustering coefficients, k-core and connected components run on the GPU**: `clustering_coefficient`, `core_numbers` and `connected_components` equal Grafeo's CPU results, the coefficients to the last bit.
 - **Betweenness centrality runs on the GPU**: `betweenness_centrality` is exact, with every node as a source, and agrees with Grafeo's CPU within `1e-9`.
-- **Louvain and label propagation run on the GPU**: the same graph gives the same communities on every run, but they can differ from the CPU's. Louvain reaches at least 95% of the CPU's modularity on the test graphs, and gives the CPU's own communities up to 4,096 edges.
-- **Truss numbers on the GPU**: `truss_decomposition` gives every edge's truss number and the largest one, equal to Grafeo's `ktruss_decomposition`.
+- **Louvain and label propagation run on the GPU**: the same graph gives the same communities on every run, but they can differ from the CPU's. Louvain gives the CPU's own communities up to 4,096 edges; on larger graphs it scored between 7% below and 5% above the CPU.
+- **Truss numbers on the GPU**: `truss_decomposition` gives every edge's truss number and the largest one, equal to Grafeo's `ktruss_decomposition`; a graph of 4.2 million edges takes 1.3 s against the CPU's 45 s.
 - **Python `GpuGraph.from_edges`**: builds a graph from two lists of node indices in any order, so a Grafeo query's result can go straight to the GPU. The README has a complete example.
 - **`python -m grafeo_cuda` says whether the GPU path works**: it reports the driver, the device and a smoke test, and exits with 0 when GPU acceleration is available. `grafeo_cuda.diagnose()` returns the same report as a dict.
 - **The `grafeo-cuda` crate with `GpuAccelerator`**: it keeps graphs on the GPU and runs nine algorithms on them by Grafeo's names and arguments; `GpuAccelerator::supports` says, without a GPU, which calls run and whose answer can differ from the CPU's. Grafeo itself does not call it yet.

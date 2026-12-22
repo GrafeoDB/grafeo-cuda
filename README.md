@@ -200,6 +200,32 @@ result equals the CPU's, or both modularities for communities) goes to `results/
 `--budget-gb 16` caps the GPU memory budget to stand for a 16 GB card on a
 larger one; `--cpu-runs 0` skips the CPU for graphs where it would take too long.
 
+Measured on 22 December 2026 with one CPU run and the best of three repeated GPU
+runs, on an RTX 4090 and Windows, against Grafeo 0.6.4 on the same machine. The
+random graph has 100,000 nodes and 1 million edges; the skewed one is a
+Graph500-style graph with 174,000 nodes and 4.2 million edges, where one node has
+about 60,000 of them.
+
+| Algorithm | Random: CPU | first | repeated | Skewed: CPU | first | repeated |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| PageRank | 84.7 ms | 94.1 ms | 0.7 ms | 227 ms | 381 ms | 103 ms |
+| Triangle count | 514 ms | 432 ms | 1.9 ms | 2.8 s | 666 ms | 76.3 ms |
+| Truss decomposition | 869 ms | 134 ms | 6.3 ms | 44.9 s | 2.0 s | 1.3 s |
+| Clustering coefficients | 185 ms | 129 ms | 0.6 ms | 5.0 s | 494 ms | 64.4 ms |
+| Core numbers | 124 ms | 143 ms | 3.1 ms | 340 ms | 505 ms | 85.9 ms |
+| Connected components | 69.5 ms | 143 ms | 1.1 ms | 186 ms | 416 ms | 2.6 ms |
+| Louvain | 6.4 s | 1.3 s | 1.1 s | 1.3 s | 2.0 s | 1.7 s |
+| Label propagation | 459 ms | 111 ms | 24.1 ms | 1.5 s | 453 ms | 168 ms |
+
+Betweenness on a random graph of 10,000 nodes and 100,000 edges takes 33.1 s
+on the CPU, 414 ms on the first GPU call and 186 ms on a repeated one.
+
+- A single call is not always faster: most of it is building and uploading the
+  graph. The GPU pays off on repeated calls and on the heavy algorithms.
+- Every result that must equal the CPU's does. Louvain scored a modularity of
+  0.166 against the CPU's 0.158 on the random graph, and 0.073 against 0.078 on
+  the skewed one, where the CPU was also faster.
+
 ## Crate Structure
 
 | Crate | Purpose |
@@ -230,8 +256,8 @@ Every algorithm gives the same answer on every run, to the last bit.
 
 **Communities can differ.** The CPU moves one node at a time; the GPU moves many
 that are not neighbours at once. Both follow the same rules, but the order leads
-to other communities. On the test graphs Louvain reaches at least 95% of the
-CPU's modularity, and up to 4,096 edges it gives the CPU's own communities.
+to other communities. Up to 4,096 edges Louvain gives the CPU's own
+communities; beyond that its modularity can be a little higher or lower.
 `GpuAccelerator::supports` reports both as `OptIn`.
 
 Kernel sources are in `crates/grafeo-cuda-algos/kernels/`.
