@@ -1,4 +1,9 @@
-# grafeo-cuda
+<picture>
+  <source media="(max-width: 556px) and (prefers-color-scheme: dark), (min-width: 768px) and (max-width: 844px) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/GrafeoDB/grafeo-cuda/main/.github/readme/header-narrow-dark.svg">
+  <source media="(max-width: 556px), (min-width: 768px) and (max-width: 844px)" srcset="https://raw.githubusercontent.com/GrafeoDB/grafeo-cuda/main/.github/readme/header-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/GrafeoDB/grafeo-cuda/main/.github/readme/header-dark.svg">
+  <img alt="grafeo-cuda: Graph algorithms on the GPU: triangle counting, BFS, PageRank and k-truss." src="https://raw.githubusercontent.com/GrafeoDB/grafeo-cuda/main/.github/readme/header-light.svg" width="100%">
+</picture>
 
 GPU-accelerated graph algorithms for the [Grafeo](https://github.com/GrafeoDB/grafeo) graph database.
 
