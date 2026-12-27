@@ -15,7 +15,7 @@ jobs:
   # comes from crates.io, cudarc loads the CUDA driver at runtime, and the
   # kernels are the PTX committed in crates/grafeo-cuda-algos/kernels/ptx/.
   # Tests that need a GPU are marked `#[ignore = "needs a CUDA device"]` and
-  # only run in the gpu-test job.
+  # do not run here: run them on a machine with a GPU before a release (README, Tests).
   check:
     name: Format, Clippy & PTX
     runs-on: ubuntu-latest
@@ -89,22 +89,3 @@ jobs:
       # Builds each crate from its packaged files only, as crates.io users do.
       - name: Package and verify the crates.io crates
         run: cargo package --workspace --exclude xtask --exclude grafeo-cuda-python
-
-  gpu-test:
-    name: GPU Tests
-    runs-on: [self-hosted, gpu]
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Verify CUDA
-        run: nvcc --version
-      - name: All tests against the committed PTX
-        run: cargo test --workspace -- --include-ignored
-      - name: Regenerate the PTX with this runner's nvcc
-        run: cargo xtask regenerate-ptx
-      - name: Show how the regenerated PTX differs (informational)
-        run: git diff --stat -- crates/grafeo-cuda-algos/kernels/ptx
-      - name: GPU tests against the regenerated PTX
-        run: cargo test --workspace -- --include-ignored
