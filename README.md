@@ -103,6 +103,16 @@ Tests that need a GPU are marked `#[ignore = "needs a CUDA device"]`. The GPU
 correctness tests compare each algorithm with Grafeo's CPU implementation on the
 same graph.
 
+CI has no GPU and skips them. Before a release, run them on a machine with a CUDA
+device, then again on PTX regenerated with `nvcc` 12.x (`nvcc` 13 cannot build for
+`sm_70`):
+
+```bash
+cargo test --workspace -- --include-ignored
+cargo xtask regenerate-ptx
+cargo test --workspace -- --include-ignored
+```
+
 ### Usage (Rust)
 
 ```rust
