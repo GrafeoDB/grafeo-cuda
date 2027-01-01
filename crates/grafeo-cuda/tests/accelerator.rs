@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use grafeo_cuda::{AlgorithmOutput, AlgorithmParams, GpuAccelerator, ParamValue, Support};
-use grafeo_cuda_core::{
-    CsrArrays, CudaError, GpuDevice, GraphShape, from_edge_pairs, required_bytes,
+use grafeo_cuda::{
+    AlgorithmOutput, AlgorithmParams, GpuAccelerator, GpuDevice, ParamValue, Support,
 };
+use grafeo_cuda_core::{CsrArrays, CudaError, GraphShape, from_edge_pairs, required_bytes};
 
 /// Regression (final review): a run queued behind another one waited for it
 /// without looking at its own deadline, and failed only once it got its turn.

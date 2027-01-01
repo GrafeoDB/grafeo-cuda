@@ -32,7 +32,8 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy without the grafeo feature (the accelerator runtime path)
-        run: cargo clippy -p grafeo-cuda-core -p grafeo-cuda-algos --no-default-features --all-targets -- -D warnings
+        # Libraries only: the tests' dependencies would turn the feature on again.
+        run: cargo clippy -p grafeo-cuda-core -p grafeo-cuda-algos -p grafeo-cuda --no-default-features --lib -- -D warnings
 
   test:
     name: CPU tests (${{ matrix.os }})

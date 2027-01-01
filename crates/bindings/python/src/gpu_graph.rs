@@ -69,6 +69,7 @@ impl PyGpuGraph {
     #[staticmethod]
     #[pyo3(signature = (offsets, targets, device, directed=false))]
     fn from_csr(
+        py: Python<'_>,
         offsets: Vec<u32>,
         targets: Vec<u32>,
         device: &PyGpuDevice,
@@ -79,7 +80,8 @@ impl PyGpuGraph {
         } else {
             GraphShape::Symmetric
         };
-        let inner = GpuGraph::from_csr_slices(&offsets, &targets, shape, &device.inner)
+        let inner = py
+            .detach(|| GpuGraph::from_csr_slices(&offsets, &targets, shape, &device.inner))
             .map_err(runtime_error)?;
         Ok(Self { inner })
     }

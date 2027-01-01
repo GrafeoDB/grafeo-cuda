@@ -8,6 +8,7 @@
 //! whether the GPU result equals the CPU's. One JSON file per pair goes to
 //! `--out` as `accel_<algorithm>_<dataset>.json`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -406,7 +407,28 @@ fn write_record(out: &Path, record: &Record) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Refuses arguments that would only fail, or lose results, later on.
+fn check_args(args: &Args) -> Result<(), String> {
+    if !(args.budget_gb > 0.0 && args.budget_gb.is_finite()) {
+        return Err(format!(
+            "--budget-gb must be a positive number, got {}",
+            args.budget_gb
+        ));
+    }
+    let mut names = HashSet::new();
+    for path in &args.datasets {
+        if !names.insert(path.file_stem()) {
+            return Err(format!(
+                "two datasets are named like {}, and results are written by name",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn run(args: &Args) -> Result<(), String> {
+    check_args(args)?;
     let device = GpuDevice::new(0).map_err(|e| e.to_string())?;
     let budget = (args.budget_gb * f64::from(1u32 << 30)) as usize;
     let accelerator = GpuAccelerator::new(device, budget);
@@ -469,7 +491,32 @@ mod tests {
     use grafeo_engine::GrafeoDB;
     use grafeo_engine::database::BatchEdge;
 
-    use super::{Algorithm, run_one};
+    use clap::Parser;
+
+    use super::{Algorithm, Args, check_args, run_one};
+
+    fn check(args: &[&str]) -> Result<(), String> {
+        check_args(&Args::parse_from([&["bench"], args].concat()))
+    }
+
+    #[test]
+    fn a_budget_must_be_a_positive_number() {
+        for budget in ["0", "-1", "nan", "inf"] {
+            let budget = format!("--budget-gb={budget}");
+            let error = check(&["--dataset=a.tsv", &budget]).unwrap_err();
+            assert!(error.contains("--budget-gb"), "{budget}: {error}");
+        }
+        check(&["--dataset=a.tsv", "--budget-gb=0.5"]).unwrap();
+    }
+
+    /// Regression: results are named after the file, so the second dataset
+    /// overwrote the first one's.
+    #[test]
+    fn datasets_must_have_different_names() {
+        let error = check(&["--dataset", "x/graph.tsv", "y/graph.tsv"]).unwrap_err();
+        assert!(error.contains("graph"), "{error}");
+        check(&["--dataset", "x/a.tsv", "x/b.tsv"]).unwrap();
+    }
 
     /// K4 stored in both directions.
     fn k4() -> GrafeoDB {

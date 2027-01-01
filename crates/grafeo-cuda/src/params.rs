@@ -148,6 +148,7 @@ impl PartialEq for AlgorithmOutput {
                     r.coefficients.iter().map(|c| c.to_bits()).collect()
                 };
                 a.triangle_counts == b.triangle_counts
+                    && a.total_triangles == b.total_triangles
                     && bits(a) == bits(b)
                     && a.global_coefficient.to_bits() == b.global_coefficient.to_bits()
             }
@@ -169,5 +170,24 @@ impl PartialEq for AlgorithmOutput {
             ) => a == b && ca == cb && ma.map(f64::to_bits) == mb.map(f64::to_bits),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clustering_outputs_compare_every_field() {
+        let result = |total_triangles| {
+            AlgorithmOutput::Clustering(ClusteringResult {
+                triangle_counts: vec![1, 1, 1],
+                coefficients: vec![1.0, 1.0, 1.0],
+                total_triangles,
+                global_coefficient: 1.0,
+            })
+        };
+        assert_eq!(result(1), result(1));
+        assert_ne!(result(1), result(2));
     }
 }

@@ -1,7 +1,10 @@
 """Smoke tests for the grafeo_cuda package. GPU tests skip without a CUDA device."""
 
+import os
 import subprocess
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -49,6 +52,27 @@ def test_gpu_path_works():
     report = grafeo_cuda.diagnose()
     assert report["smoke_test"] == "passed"
     assert report["verdict"].startswith("GPU acceleration available on ")
+
+
+@pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
+def test_diagnose_says_why_there_is_no_device():
+    """With a driver but no usable device, the verdict has the driver's reason."""
+    result = subprocess.run(
+        [sys.executable, "-m", "grafeo_cuda"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CUDA_VISIBLE_DEVICES": "-1"},
+    )
+    assert result.returncode == 1
+    assert "CUDA_ERROR_NO_DEVICE" in result.stdout
+
+
+@pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
+def test_from_csr_refuses_a_one_way_graph():
+    device = grafeo_cuda.GpuDevice(0)
+    with pytest.raises(RuntimeError, match="node 0 lists node 1, but node 1 does not"):
+        grafeo_cuda.GpuGraph.from_csr([0, 1, 1], [1], device)
+    assert grafeo_cuda.GpuGraph.from_csr([0, 1, 1], [1], device, directed=True).directed
 
 
 @pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
@@ -139,9 +163,48 @@ def test_the_wrong_shape_is_named():
         two_triangles(directed=False).louvain()
 
 
+def ticks_during(call) -> int:
+    """How often this thread ran while another one was inside `call`."""
+    span, ticks = [], []
+
+    def timed():
+        span.append(time.perf_counter())
+        call()
+        span.append(time.perf_counter())
+
+    worker = threading.Thread(target=timed)
+    worker.start()
+    while worker.is_alive():
+        ticks.append(time.perf_counter())
+        time.sleep(0.001)
+    worker.join()
+    print(f"{(span[1] - span[0]) * 1000:.1f} ms")
+    return sum(span[0] < tick < span[1] for tick in ticks)
+
+
 @pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
-def test_other_threads_run_during_a_gpu_call():
-    """The GIL is released, and calls from several threads agree."""
+@pytest.mark.parametrize("call", ["betweenness", "from_csr", "diagnose"])
+def test_other_threads_run_during_a_gpu_call(call):
+    """The GIL is released: with it held, the other thread ticks at most twice."""
+    device = grafeo_cuda.GpuDevice(0)
+    nodes = 1_000_000
+    offsets = list(range(0, 2 * nodes + 1, 2))
+    targets = [v for i in range(nodes) for v in sorted(((i - 1) % nodes, (i + 1) % nodes))]
+    ring = grafeo_cuda.GpuGraph.from_edges(
+        list(range(3000)), [(i + 1) % 3000 for i in range(3000)], 3000, device, directed=True
+    )
+    calls = {
+        "betweenness": ring.betweenness_centrality,
+        "from_csr": lambda: grafeo_cuda.GpuGraph.from_csr(offsets, targets, device),
+        "diagnose": grafeo_cuda.diagnose,
+    }
+    ticks = ticks_during(calls[call])
+    print(f"{call}: {ticks} ticks")
+    assert ticks > 4
+
+
+@pytest.mark.skipif(not has_gpu(), reason="no CUDA device")
+def test_calls_from_several_threads_agree():
     g = two_triangles(directed=True)
     expected = g.betweenness_centrality()
     with ThreadPoolExecutor(4) as pool:

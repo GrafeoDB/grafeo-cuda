@@ -848,6 +848,21 @@ fn truss_past_deadline_fails() {
     ));
 }
 
+/// Regression: the deadline was only checked before the first of the three
+/// kernels. On a million nodes the first two take longer than it allows.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn triangle_count_checks_the_deadline_between_kernels() {
+    let pairs: Vec<(u32, u32)> = (1..1_000_000).map(|v| (v - 1, v)).collect();
+    let gpu = symmetric_gpu(&pairs, 1_000_000);
+    triangle_counting::triangle_count(&gpu, None).unwrap(); // compiles the kernels
+    let soon = Instant::now() + Duration::from_millis(1);
+    assert!(matches!(
+        triangle_counting::triangle_count(&gpu, Some(soon)),
+        Err(CudaError::DeadlineExceeded)
+    ));
+}
+
 // ---- clustering, k-core and components ----
 
 fn symmetric_gpu(pairs: &[(u32, u32)], nodes: u32) -> GpuGraph {

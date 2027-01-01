@@ -15,5 +15,5 @@ mod params;
 
 pub use accelerator::{ALGORITHMS, DeviceInfo, GpuAccelerator};
 pub use grafeo_cuda_algos::clustering::ClusteringResult;
-pub use grafeo_cuda_core::{CsrArrays, CudaError, GraphHandle, GraphShape};
+pub use grafeo_cuda_core::{CsrArrays, CudaError, GpuDevice, GraphHandle, GraphShape};
 pub use params::{AlgorithmOutput, AlgorithmParams, ParamValue, Support};
