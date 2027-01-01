@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 ## [0.6.5] - Unreleased
 
-Algorithm release: six more algorithms run on the GPU, graphs can stay there between calls, answers are tested against Grafeo 0.6.5's CPU algorithms, and the version now follows Grafeo's. Rust code must be updated for new signatures (see Changed). In Python, `GpuGraph.from_csr` refuses self-loops and duplicate entries unless `directed=True`, and PageRank results change in the last digits.
+Algorithm release: six more algorithms run on the GPU, graphs can stay there between calls, answers are tested against Grafeo 0.6.5's CPU algorithms, and the version now follows Grafeo's. Rust code must be updated for new signatures (see Changed). In Python, `GpuGraph.from_csr` refuses self-loops, duplicate entries and one-way edges unless `directed=True`, and PageRank results change in the last digits.
 
 ### Added
 
@@ -23,7 +23,7 @@ Algorithm release: six more algorithms run on the GPU, graphs can stay there bet
 
 - **PageRank matches Grafeo's CPU**: it computes in double precision, stops by Grafeo's rule (no rank changed by `tolerance`) and agrees within `1e-12` on the test graphs. Ranks, `damping` and `tolerance` are `f64`.
 - **Algorithms take a deadline**: `pagerank`, `triangle_count` and `k_truss` have a last argument `deadline: Option<Instant>` and stop with `CudaError::DeadlineExceeded` once it passes.
-- **Graphs have a shape**: `CsrArrays`, `validate_csr` and `GpuGraph::from_csr_slices` take `GraphShape::Directed` or `GraphShape::Symmetric`, and an algorithm refuses the wrong one with `CudaError::WrongShape`. Symmetric graphs no longer hold self-loops.
+- **Graphs have a shape**: `CsrArrays`, `validate_csr` and `GpuGraph::from_csr_slices` take `GraphShape::Directed` or `GraphShape::Symmetric`, and an algorithm refuses the wrong one with `CudaError::WrongShape`. A symmetric graph with a self-loop, or an edge in only one direction, is refused with `CudaError::InvalidCsr`.
 - **`from_edge_pairs(.., false)` keeps parallel edges**: the directed result is the multigraph.
 - **Python GPU calls release the GIL**: other threads run while an algorithm does.
 - **Grafeo crates are optional**: `grafeo-cuda-core` needs them only with its `grafeo` feature, for the exporters and `GpuGraph::from_grafeo`.

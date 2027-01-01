@@ -24,6 +24,50 @@ fn symmetric_refuses_self_loops() {
     assert!(matches!(err, CudaError::InvalidCsr(msg) if msg.contains("self-loop")));
 }
 
+/// Regression: a one-way graph passed as undirected was accepted, and the
+/// algorithms gave wrong answers for it. The message names the missing entry.
+#[test]
+fn symmetric_refuses_one_way_edges() {
+    let cases: [(&[u32], &[u32], &str); 4] = [
+        // 0 -> 1 only
+        (
+            &[0, 1, 1],
+            &[1],
+            "node 0 lists node 1, but node 1 does not list node 0",
+        ),
+        // 1 -> 0 only
+        (
+            &[0, 0, 1],
+            &[0],
+            "node 1 lists node 0, but node 0 does not list node 1",
+        ),
+        // A directed cycle: as many entries in as out at every node
+        (
+            &[0, 1, 2, 3],
+            &[1, 2, 0],
+            "node 0 lists node 1, but node 1 does not list node 0",
+        ),
+        // 0 - 1 both ways, and 2 -> 1
+        (
+            &[0, 1, 2, 3],
+            &[1, 0, 1],
+            "node 2 lists node 1, but node 1 does not list node 2",
+        ),
+    ];
+    for (offsets, targets, expected) in cases {
+        match validate_csr(offsets, targets, GraphShape::Symmetric) {
+            Err(CudaError::InvalidCsr(message)) => {
+                assert!(
+                    message.contains(expected),
+                    "{offsets:?} / {targets:?}: {message}"
+                );
+            }
+            other => panic!("{offsets:?} / {targets:?} gave {other:?}"),
+        }
+        assert!(validate_csr(offsets, targets, GraphShape::Directed).is_ok());
+    }
+}
+
 #[test]
 fn directed_refuses_unsorted_lists() {
     assert!(validate_csr(&[0, 2, 2], &[1, 0], GraphShape::Directed).is_err());
@@ -97,6 +141,18 @@ proptest! {
         let csr = from_edge_pairs(&edges, nodes, true);
         prop_assert_eq!(csr.shape, GraphShape::Symmetric);
         prop_assert!(csr.validate().is_ok());
+    }
+
+    /// Any set of entries passes as symmetric exactly when it is its own reverse.
+    #[test]
+    fn symmetric_means_equal_to_its_reverse((nodes, edges) in edge_lists()) {
+        let mut simple: Vec<_> = edges.into_iter().filter(|&(u, v)| u != v).collect();
+        simple.sort_unstable();
+        simple.dedup();
+        let (offsets, targets) = directed_csr(nodes, &simple);
+        let mirrored = transpose(&offsets, &targets) == (offsets.clone(), targets.clone());
+        let valid = validate_csr(&offsets, &targets, GraphShape::Symmetric).is_ok();
+        prop_assert_eq!(valid, mirrored);
     }
 
     #[test]

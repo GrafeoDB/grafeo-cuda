@@ -76,8 +76,8 @@ impl CsrArrays {
 ///
 /// [`GraphShape::Symmetric`]: every neighbor list is strictly increasing
 /// (sorted, without duplicates), which the merge and binary-search
-/// intersections in triangle counting and k-truss depend on, and no node lists
-/// itself.
+/// intersections in triangle counting and k-truss depend on, no node lists
+/// itself, and every `u -> v` has its `v -> u`.
 pub fn validate_csr(offsets: &[u32], targets: &[u32], shape: GraphShape) -> Result<(), CudaError> {
     let Some((&first, _)) = offsets.split_first() else {
         return Err(CudaError::InvalidCsr(
@@ -140,6 +140,37 @@ pub fn validate_csr(offsets: &[u32], targets: &[u32], shape: GraphShape) -> Resu
                     "node {node} has a self-loop, which a symmetric graph cannot hold"
                 )));
             }
+        }
+    }
+    if shape == GraphShape::Symmetric {
+        check_mirrored(offsets, targets)?;
+    }
+    Ok(())
+}
+
+/// Checks that every `u -> v` has its `v -> u`, for strictly increasing lists.
+///
+/// The nodes that list `v` come by in ascending order, which is the order of
+/// `v`'s own list, so each must be the next entry there.
+fn check_mirrored(offsets: &[u32], targets: &[u32]) -> Result<(), CudaError> {
+    let num_nodes = offsets.len() - 1;
+    let mut next = offsets[..num_nodes].to_vec();
+    for node in 0..num_nodes {
+        for &target in &targets[offsets[node] as usize..offsets[node + 1] as usize] {
+            let slot = &mut next[target as usize];
+            let listed = (*slot < offsets[target as usize + 1]).then(|| targets[*slot as usize]);
+            if listed != Some(node as u32) {
+                // An earlier node still waiting there never listed `target`.
+                let (from, to) = match listed {
+                    Some(earlier) if (earlier as usize) < node => (target, earlier),
+                    _ => (node as u32, target),
+                };
+                return Err(CudaError::InvalidCsr(format!(
+                    "node {from} lists node {to}, but node {to} does not list node {from}: \
+                     a symmetric graph needs both directions"
+                )));
+            }
+            *slot += 1;
         }
     }
     Ok(())

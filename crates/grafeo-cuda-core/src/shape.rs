@@ -15,9 +15,6 @@ pub enum GraphShape {
     /// A simple undirected graph: each edge in the lists of both endpoints,
     /// parallel edges once (each list strictly increasing) and no self-loops.
     /// Undirected PageRank, triangle counting and k-truss read this shape.
-    ///
-    /// Validation checks the list order and the absence of self-loops, not
-    /// that every `u -> v` has its `v -> u`: the builder guarantees that.
     Symmetric,
 }
 

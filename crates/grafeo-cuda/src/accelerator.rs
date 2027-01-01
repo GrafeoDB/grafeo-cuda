@@ -175,7 +175,7 @@ impl GpuAccelerator {
         // Wait for the device within the deadline, then reserve the run's
         // working memory (evicting other graphs, never this one).
         let _turn = self.turn(deadline)?;
-        let reservation = self.registry.reserve_for_run(handle, working)?;
+        let reservation = self.registry.reserve_for_run(handle, working, deadline)?;
         Self::execute(reservation.graph(), &call, deadline).map_err(|error| {
             // The driver refused memory during the run: other programs
             // hold it. Reported as such, so the engine can fall back.

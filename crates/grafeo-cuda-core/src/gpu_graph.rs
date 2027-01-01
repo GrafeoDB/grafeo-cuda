@@ -87,7 +87,7 @@ impl GpuGraph {
     }
 
     /// Uploads validated arrays (and the reverse CSR of a directed graph).
-    fn upload(
+    pub(crate) fn upload(
         offsets: &[u32],
         targets: &[u32],
         shape: GraphShape,

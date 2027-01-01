@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use crate::csr_export::{CsrArrays, required_bytes};
 use crate::device::GpuDevice;
@@ -35,6 +36,10 @@ struct Entry {
     graph: Arc<GpuGraph>,
     bytes: usize,
     last_used: u64,
+    /// Runs in progress on it. It is not evicted meanwhile.
+    runs: usize,
+    /// Dropped during a run: gone for callers, removed when the last run ends.
+    dropped: bool,
 }
 
 #[derive(Default)]
@@ -55,20 +60,30 @@ impl State {
         self.clock
     }
 
-    /// Evicts the least recently used graph other than `keep`; whether one was.
+    /// The entry under `handle`, unless it was dropped.
+    fn live(&mut self, handle: GraphHandle) -> Option<&mut Entry> {
+        self.graphs.get_mut(&handle).filter(|entry| !entry.dropped)
+    }
+
+    fn remove(&mut self, handle: GraphHandle) {
+        if let Some(entry) = self.graphs.remove(&handle) {
+            self.resident -= entry.bytes;
+        }
+    }
+
+    /// Evicts the least recently used graph other than `keep` that no run is
+    /// using; whether one was.
     fn evict_one(&mut self, keep: Option<GraphHandle>) -> bool {
         let Some(oldest) = self
             .graphs
             .iter()
-            .filter(|(handle, _)| Some(**handle) != keep)
+            .filter(|(handle, entry)| Some(**handle) != keep && entry.runs == 0)
             .min_by_key(|(_, entry)| entry.last_used)
             .map(|(&handle, _)| handle)
         else {
             return false;
         };
-        if let Some(entry) = self.graphs.remove(&oldest) {
-            self.resident -= entry.bytes;
-        }
+        self.remove(oldest);
         true
     }
 }
@@ -79,9 +94,11 @@ impl State {
 /// working memory of the runs in progress ([`reserve_for_run`]). Making room
 /// evicts the least recently used graphs; when only uploads or runs in flight
 /// stand in the way, the caller waits for them instead of failing, so whether a
-/// graph fits depends only on its size and the budget. A graph evicted while
-/// someone holds it (from [`get`](Self::get)) stays alive until they drop it;
-/// only its handle stops working.
+/// graph fits depends only on its size and the budget. A graph is never evicted
+/// during a run on it, and one dropped during a run counts until the run ends.
+/// A graph evicted while someone holds it from [`get`](Self::get) stays alive
+/// until they drop it, but its handle stops working and its memory no longer
+/// counts.
 ///
 /// [`reserve_for_run`]: Self::reserve_for_run
 pub struct GraphRegistry {
@@ -110,25 +127,44 @@ impl GraphRegistry {
     }
 
     /// Reserves `bytes` against the budget, evicting least recently used
-    /// graphs other than `keep` and waiting for in-flight reservations as
-    /// needed. `bytes` (plus `keep`'s own size) must fit the budget.
+    /// graphs other than `keep` and waiting for uploads and runs in flight as
+    /// needed, at most until `deadline`. `bytes` (plus `keep`'s own size) must
+    /// fit the budget. Fails when `keep` is evicted or dropped during the wait:
+    /// two runs waiting for room must not keep each other's graph.
     fn reserve<'a>(
         &'a self,
         mut state: MutexGuard<'a, State>,
         bytes: usize,
         keep: Option<GraphHandle>,
-    ) -> MutexGuard<'a, State> {
+        deadline: Option<Instant>,
+    ) -> Result<MutexGuard<'a, State>, CudaError> {
         loop {
+            if let Some(handle) = keep
+                && state.live(handle).is_none()
+            {
+                return Err(CudaError::UnknownHandle(handle.get()));
+            }
             if state.resident + state.reserved + bytes <= self.budget {
                 state.reserved += bytes;
-                return state;
+                return Ok(state);
             }
             if !state.evict_one(keep) {
-                // Only reservations in flight are in the way: wait for them.
-                state = self
-                    .released
-                    .wait(state)
-                    .unwrap_or_else(PoisonError::into_inner);
+                // Only uploads and runs in flight are in the way: wait for them.
+                state = match deadline {
+                    None => self
+                        .released
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner),
+                    Some(deadline) => {
+                        let left = deadline
+                            .checked_duration_since(Instant::now())
+                            .ok_or(CudaError::DeadlineExceeded)?;
+                        self.released
+                            .wait_timeout(state, left)
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0
+                    }
+                };
             }
         }
     }
@@ -155,10 +191,10 @@ impl GraphRegistry {
                 available: self.budget,
             });
         }
-        drop(self.reserve(self.lock(), required, None));
+        drop(self.reserve(self.lock(), required, None, None)?);
 
         // Upload outside the lock, so other handles stay usable meanwhile.
-        let uploaded = GpuGraph::from_csr_arrays(csr, &self.device);
+        let uploaded = GpuGraph::upload(&csr.offsets, &csr.targets, csr.shape, &self.device);
 
         let mut state = self.lock();
         self.release(&mut state, required);
@@ -172,6 +208,8 @@ impl GraphRegistry {
                 graph: Arc::new(graph),
                 bytes: required,
                 last_used,
+                runs: 0,
+                dropped: false,
             },
         );
         Ok(handle)
@@ -179,38 +217,41 @@ impl GraphRegistry {
 
     /// The graph under `handle` with `working_bytes` of the budget reserved
     /// for a run on it, until the reservation is dropped. Other graphs are
-    /// evicted to make room, never this one.
+    /// evicted to make room, never this one. Waits for uploads and other runs in
+    /// the way at most until `deadline`.
     ///
     /// # Errors
     ///
-    /// [`CudaError::UnknownHandle`] for a handle not loaded (or evicted);
-    /// [`CudaError::OutOfMemory`] when the graph and its working memory
-    /// together exceed the budget.
+    /// [`CudaError::UnknownHandle`] for a handle not loaded (or evicted, also
+    /// while waiting); [`CudaError::OutOfMemory`] when the graph and its working
+    /// memory together exceed the budget; [`CudaError::DeadlineExceeded`] when
+    /// there is no room before the deadline.
     pub fn reserve_for_run(
         &self,
         handle: GraphHandle,
         working_bytes: usize,
+        deadline: Option<Instant>,
     ) -> Result<RunReservation<'_>, CudaError> {
         let mut state = self.lock();
         let now = state.tick();
         let entry = state
-            .graphs
-            .get_mut(&handle)
+            .live(handle)
             .ok_or(CudaError::UnknownHandle(handle.get()))?;
         entry.last_used = now;
-        let graph = Arc::clone(&entry.graph);
-        let required = entry.bytes + working_bytes;
+        let required = entry.bytes.saturating_add(working_bytes);
         if required > self.budget {
             return Err(CudaError::OutOfMemory {
                 required,
                 available: self.budget,
             });
         }
-        let state = self.reserve(state, working_bytes, Some(handle));
-        drop(state);
+        let mut state = self.reserve(state, working_bytes, Some(handle), deadline)?;
+        let entry = state.live(handle).expect("reserve keeps the graph");
+        entry.runs += 1;
         Ok(RunReservation {
-            graph,
+            graph: Arc::clone(&entry.graph),
             registry: self,
+            handle,
             bytes: working_bytes,
         })
     }
@@ -220,21 +261,24 @@ impl GraphRegistry {
     pub fn get(&self, handle: GraphHandle) -> Option<Arc<GpuGraph>> {
         let mut state = self.lock();
         let now = state.tick();
-        let entry = state.graphs.get_mut(&handle)?;
+        let entry = state.live(handle)?;
         entry.last_used = now;
         Some(Arc::clone(&entry.graph))
     }
 
-    /// Drops the graph under `handle`; whether it was loaded.
+    /// Drops the graph under `handle`; whether it was loaded. During a run on
+    /// it, its memory is freed when the run ends.
     pub fn drop_graph(&self, handle: GraphHandle) -> bool {
         let mut state = self.lock();
-        match state.graphs.remove(&handle) {
-            Some(entry) => {
-                state.resident -= entry.bytes;
-                true
-            }
-            None => false,
+        let Some(entry) = state.live(handle) else {
+            return false;
+        };
+        if entry.runs > 0 {
+            entry.dropped = true;
+        } else {
+            state.remove(handle);
         }
+        true
     }
 
     /// The budget in bytes.
@@ -242,14 +286,16 @@ impl GraphRegistry {
         self.budget
     }
 
-    /// Bytes of the graphs loaded now.
+    /// Bytes of the graphs on the device now, also of a graph dropped during a
+    /// run that has not ended.
     pub fn resident_bytes(&self) -> usize {
         self.lock().resident
     }
 
     /// Number of graphs loaded now.
     pub fn len(&self) -> usize {
-        self.lock().graphs.len()
+        let state = self.lock();
+        state.graphs.values().filter(|entry| !entry.dropped).count()
     }
 
     /// Whether no graph is loaded.
@@ -274,6 +320,7 @@ impl GraphRegistry {
 pub struct RunReservation<'a> {
     graph: Arc<GpuGraph>,
     registry: &'a GraphRegistry,
+    handle: GraphHandle,
     bytes: usize,
 }
 
@@ -287,6 +334,12 @@ impl RunReservation<'_> {
 impl Drop for RunReservation<'_> {
     fn drop(&mut self) {
         let mut state = self.registry.lock();
+        if let Some(entry) = state.graphs.get_mut(&self.handle) {
+            entry.runs -= 1;
+            if entry.dropped && entry.runs == 0 {
+                state.remove(self.handle);
+            }
+        }
         self.registry.release(&mut state, self.bytes);
     }
 }
