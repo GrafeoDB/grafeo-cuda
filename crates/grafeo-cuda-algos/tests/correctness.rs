@@ -849,12 +849,13 @@ fn truss_past_deadline_fails() {
 }
 
 /// Regression: the deadline was only checked before the first of the three
-/// kernels. On a million nodes the first two take longer than it allows.
+/// kernels. The second is one GPU thread over every node, so on four million it
+/// takes far longer than the deadline allows.
 #[test]
 #[ignore = "needs a CUDA device"]
 fn triangle_count_checks_the_deadline_between_kernels() {
-    let pairs: Vec<(u32, u32)> = (1..1_000_000).map(|v| (v - 1, v)).collect();
-    let gpu = symmetric_gpu(&pairs, 1_000_000);
+    let pairs: Vec<(u32, u32)> = (1..4_000_000).map(|v| (v - 1, v)).collect();
+    let gpu = symmetric_gpu(&pairs, 4_000_000);
     triangle_counting::triangle_count(&gpu, None).unwrap(); // compiles the kernels
     let soon = Instant::now() + Duration::from_millis(1);
     assert!(matches!(

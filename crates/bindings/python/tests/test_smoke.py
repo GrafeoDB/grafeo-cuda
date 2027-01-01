@@ -187,7 +187,7 @@ def ticks_during(call) -> int:
 def test_other_threads_run_during_a_gpu_call(call):
     """The GIL is released: with it held, the other thread ticks at most twice."""
     device = grafeo_cuda.GpuDevice(0)
-    nodes = 1_000_000
+    nodes = 4_000_000 if call == "from_csr" else 3
     offsets = list(range(0, 2 * nodes + 1, 2))
     targets = [v for i in range(nodes) for v in sorted(((i - 1) % nodes, (i + 1) % nodes))]
     ring = grafeo_cuda.GpuGraph.from_edges(
