@@ -105,7 +105,8 @@ pub struct GraphRegistry {
     device: GpuDevice,
     budget: usize,
     state: Mutex<State>,
-    /// Signalled whenever reserved bytes are released.
+    /// Signalled whenever reserved bytes are released or a graph goes: a run may
+    /// be waiting for room on that graph.
     released: Condvar,
 }
 
@@ -148,7 +149,9 @@ impl GraphRegistry {
                 state.reserved += bytes;
                 return Ok(state);
             }
-            if !state.evict_one(keep) {
+            if state.evict_one(keep) {
+                self.released.notify_all();
+            } else {
                 // Only uploads and runs in flight are in the way: wait for them.
                 state = match deadline {
                     None => self
@@ -175,7 +178,8 @@ impl GraphRegistry {
     }
 
     /// Validates and uploads `csr`, evicting least recently used graphs to make
-    /// room, and returns its handle.
+    /// room, and returns its handle. Waits for uploads and runs in the way, without
+    /// a deadline, so end your own [`RunReservation`] before you call it.
     ///
     /// # Errors
     ///
@@ -278,6 +282,7 @@ impl GraphRegistry {
         } else {
             state.remove(handle);
         }
+        self.released.notify_all();
         true
     }
 

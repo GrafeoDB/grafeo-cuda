@@ -301,3 +301,42 @@ fn a_graph_dropped_during_a_run_counts_until_the_run_ends() {
     drop(second);
     assert_eq!(registry.resident_bytes(), 0);
 }
+
+/// Regression: a run waiting for room was not woken when its graph went, by
+/// `drop_graph` or to make room for another run, and slept until a run ended.
+#[test]
+#[ignore = "needs a CUDA device"]
+fn waiting_for_room_stops_when_the_graph_goes() {
+    let bytes = k4_bytes();
+    for evict in [false, true] {
+        let registry = GraphRegistry::new(device(), 4 * bytes);
+        let a = registry.load(k4()).unwrap();
+        let b = registry.load(k4()).unwrap();
+        let running = registry.reserve_for_run(a, bytes, None).unwrap();
+        std::thread::scope(|scope| {
+            // The deadline only ends the test when the wait is not woken.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let registry = &registry;
+            let waiting =
+                scope.spawn(move || registry.reserve_for_run(b, 3 * bytes, Some(deadline)).err());
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!waiting.is_finished());
+            let second = if evict {
+                Some(registry.reserve_for_run(a, 2 * bytes, None).unwrap())
+            } else {
+                assert!(registry.drop_graph(b));
+                None
+            };
+            let gone = Instant::now();
+            let error = waiting.join().unwrap();
+            let waited = gone.elapsed();
+            assert!(
+                matches!(error, Some(CudaError::UnknownHandle(_))),
+                "evict {evict}: {error:?}"
+            );
+            assert!(waited < Duration::from_secs(1), "evict {evict}: {waited:?}");
+            drop(second);
+        });
+        drop(running);
+    }
+}
