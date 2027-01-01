@@ -458,9 +458,9 @@ dependencies = [
 
 [[package]]
 name = "grafeo-adapters"
-version = "0.6.4"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb293d8a5d62c770606a0af32087e62435a4d149c59777a998d7b7719796d684"
+checksum = "35e4f55f544fac578c40d376b3210b316c43d23915dc1e91e179c84dd713ccf4"
 dependencies = [
  "grafeo-common",
  "grafeo-core",
@@ -470,9 +470,9 @@ dependencies = [
 
 [[package]]
 name = "grafeo-common"
-version = "0.6.4"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f6379a1175f9b054f0fe2c7063451ec326236999460f91ca9ceedea29304272"
+checksum = "409b242c1c3b0baed58cfde090778556f3399c0070888a0c970e4b9350d9fe1f"
 dependencies = [
  "arcstr",
  "bincode",
@@ -494,9 +494,9 @@ dependencies = [
 
 [[package]]
 name = "grafeo-core"
-version = "0.6.4"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2766966f4f466255a3217285c99ac287e5c1d83cadfe1511e60b3e4c117093b0"
+checksum = "de4f37684ed5911ddc2f7677bfda5b4bd0b4230d0031d5870566d53438185c03"
 dependencies = [
  "arcstr",
  "bincode",
@@ -513,12 +513,11 @@ dependencies = [
  "serde",
  "smallvec",
  "thiserror",
- "unicode-normalization",
 ]
 
 [[package]]
 name = "grafeo-cuda"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "grafeo-cuda-algos",
  "grafeo-cuda-core",
@@ -526,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "grafeo-cuda-algos"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "clap",
  "cudarc",
@@ -544,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "grafeo-cuda-bench"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "clap",
  "grafeo-adapters",
@@ -558,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "grafeo-cuda-core"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "cudarc",
  "grafeo-common",
@@ -570,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "grafeo-cuda-python"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "grafeo-cuda",
  "grafeo-cuda-algos",
@@ -580,9 +579,9 @@ dependencies = [
 
 [[package]]
 name = "grafeo-engine"
-version = "0.6.4"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ed39941b5fabedd0babe7a2b2c79d8f98759f747a8800238144f93ae901e5cd"
+checksum = "d85c19b6e0213f309ff8261e68a1a5a6027b94be46b5988a1ec888e6e9928252"
 dependencies = [
  "arcstr",
  "bincode",
@@ -602,9 +601,9 @@ dependencies = [
 
 [[package]]
 name = "grafeo-storage"
-version = "0.6.4"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7cbef10926f7e7985cd233523c3395020ee6d2793737624e65fa21056549236"
+checksum = "b8b67a67f46912b46e9d72cca654dc40b1b959133589b46442dc7e46f01d710d"
 dependencies = [
  "bincode",
  "bytes",
@@ -1114,9 +1113,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
-version = "1.16.5"
+version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
+checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "strsim"
@@ -1175,12 +1174,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tinyvec"
-version = "1.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
-
-[[package]]
 name = "toml_datetime"
 version = "1.1.2+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1227,15 +1220,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "unicode-normalization"
-version = "0.1.26"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
-dependencies = [
- "tinyvec",
-]
 
 [[package]]
 name = "unty"

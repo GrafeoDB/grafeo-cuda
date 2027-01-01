@@ -16,7 +16,7 @@ its own repository to keep GPU dependencies out of Grafeo.
 
 Grafeo itself does not use the GPU yet: `db.algorithms` and `CALL` run on the
 CPU, and grafeo-cuda is called directly. A hook that lets Grafeo do so is
-planned for Grafeo 0.6.7.
+planned for Grafeo 0.6.8.
 
 **Supported hardware**: NVIDIA GPUs with Compute Capability 7.0+ (RTX 20xx and newer).
 
@@ -51,9 +51,9 @@ the MSVC build tools), see [CUDA kernels and PTX](#cuda-kernels-and-ptx).
 
 ### Grafeo dependency
 
-grafeo-cuda 0.6.4 works with Grafeo 0.6.4. Grafeo comes from crates.io. The
+grafeo-cuda 0.6.5 works with Grafeo 0.6.5. Grafeo comes from crates.io. The
 workspace depends on the implementation crates `grafeo-engine`, `grafeo-core`
-and `grafeo-adapters`, pinned to an exact version (`=0.6.4`) because
+and `grafeo-adapters`, pinned to an exact version (`=0.6.5`) because
 their API may change in any Grafeo release. The stable `grafeo` crate does not
 yet re-export everything this workspace needs (`Direction`, used to walk edges
 through `GraphStore`, and the CPU reference algorithms used by the tests). Bump

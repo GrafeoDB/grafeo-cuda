@@ -2,9 +2,9 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.6.4] - 2026-12-22
+## [0.6.5] - Unreleased
 
-Algorithm release: six more algorithms run on the GPU, graphs can stay there between calls, answers are tested against Grafeo 0.6.4's CPU algorithms, and the version now follows Grafeo's. Rust code must be updated for new signatures (see Changed). In Python, `GpuGraph.from_csr` refuses self-loops and duplicate entries unless `directed=True`, and PageRank results change in the last digits.
+Algorithm release: six more algorithms run on the GPU, graphs can stay there between calls, answers are tested against Grafeo 0.6.5's CPU algorithms, and the version now follows Grafeo's. Rust code must be updated for new signatures (see Changed). In Python, `GpuGraph.from_csr` refuses self-loops and duplicate entries unless `directed=True`, and PageRank results change in the last digits.
 
 ### Added
 
@@ -39,7 +39,7 @@ Algorithm release: six more algorithms run on the GPU, graphs can stay there bet
 
 ### Dependencies
 
-- **grafeo 0.6.4** (requires `=0.6.4`): `grafeo-engine`, `grafeo-adapters`, `grafeo-core` and `grafeo-common` move from `=0.6.3` together.
+- **grafeo 0.6.5** (requires `=0.6.5`): `grafeo-engine`, `grafeo-adapters`, `grafeo-core` and `grafeo-common` move from `=0.6.3` together.
 
 ## [0.3.0] - 2026-11-16
 
