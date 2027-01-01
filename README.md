@@ -1,4 +1,9 @@
-# grafeo-cuda
+<picture>
+  <source media="(max-width: 556px) and (prefers-color-scheme: dark), (min-width: 768px) and (max-width: 844px) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/GrafeoDB/grafeo-cuda/main/.github/readme/header-narrow-dark.svg">
+  <source media="(max-width: 556px), (min-width: 768px) and (max-width: 844px)" srcset="https://raw.githubusercontent.com/GrafeoDB/grafeo-cuda/main/.github/readme/header-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/GrafeoDB/grafeo-cuda/main/.github/readme/header-dark.svg">
+  <img alt="grafeo-cuda: Graph algorithms on the GPU: triangle counting, BFS, PageRank and k-truss." src="https://raw.githubusercontent.com/GrafeoDB/grafeo-cuda/main/.github/readme/header-light.svg" width="100%">
+</picture>
 
 GPU-accelerated graph algorithms for the [Grafeo](https://github.com/GrafeoDB/grafeo) graph database.
 
@@ -101,6 +106,16 @@ cargo test --workspace -- --include-ignored     # everything, needs a CUDA devic
 Tests that need a GPU are marked `#[ignore = "needs a CUDA device"]`. The GPU
 correctness tests compare each algorithm with Grafeo's CPU implementation on the
 same graph.
+
+CI has no GPU and skips them. Before a release, run them on a machine with a CUDA
+device, then again on PTX regenerated with `nvcc` 12.x (`nvcc` 13 cannot build for
+`sm_70`):
+
+```bash
+cargo test --workspace -- --include-ignored
+cargo xtask regenerate-ptx
+cargo test --workspace -- --include-ignored
+```
 
 ### Usage (Python)
 
