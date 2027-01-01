@@ -15,18 +15,28 @@ jobs:
   publish-crates:
     name: Publish to crates.io
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Check committed PTX matches the kernel sources
         run: cargo xtask check-ptx
-      # Publishes grafeo-cuda-core, then grafeo-cuda-algos once the index has
-      # it, verifying each from its packaged files. The xtask and the Python
-      # binding (released through pypi.yml) are `publish = false`.
+      # Trusted publishing: crates.io trusts this workflow for grafeo-cuda-core
+      # and grafeo-cuda-algos and hands out a short-lived token. A new crate
+      # (grafeo-cuda in 0.6.5) needs one manual first publish before a trusted
+      # publisher can be added to it.
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      # Publishes grafeo-cuda-core, grafeo-cuda-algos and grafeo-cuda, each once
+      # the index has the one before, verifying each from its packaged files. The
+      # xtask and the Python binding (released through pypi.yml) are
+      # `publish = false`.
       - name: Publish to crates.io
         run: cargo publish --workspace
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
   create-release:
     name: Create GitHub Release

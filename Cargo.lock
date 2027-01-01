@@ -53,7 +53,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -64,7 +64,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -389,7 +389,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -458,9 +458,9 @@ dependencies = [
 
 [[package]]
 name = "grafeo-adapters"
-version = "0.6.3"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a220ac12ce7aade26f4f7f6527e7e478d0d5bb40b1ea89db99a6372e46cfdef"
+checksum = "35e4f55f544fac578c40d376b3210b316c43d23915dc1e91e179c84dd713ccf4"
 dependencies = [
  "grafeo-common",
  "grafeo-core",
@@ -470,9 +470,9 @@ dependencies = [
 
 [[package]]
 name = "grafeo-common"
-version = "0.6.3"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13d340edc5bb7d445358238f08847c5c38411d5e8b58a93c1f58f2f3c7f1c3e2"
+checksum = "409b242c1c3b0baed58cfde090778556f3399c0070888a0c970e4b9350d9fe1f"
 dependencies = [
  "arcstr",
  "bincode",
@@ -489,14 +489,14 @@ dependencies = [
  "smallvec",
  "thiserror",
  "web-time",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "grafeo-core"
-version = "0.6.3"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9c2266a7e15b5cc98acc7efd6e834fc57ad878b6059b5e31553e3286459cfb0"
+checksum = "de4f37684ed5911ddc2f7677bfda5b4bd0b4230d0031d5870566d53438185c03"
 dependencies = [
  "arcstr",
  "bincode",
@@ -513,12 +513,19 @@ dependencies = [
  "serde",
  "smallvec",
  "thiserror",
- "unicode-normalization",
+]
+
+[[package]]
+name = "grafeo-cuda"
+version = "0.6.5"
+dependencies = [
+ "grafeo-cuda-algos",
+ "grafeo-cuda-core",
 ]
 
 [[package]]
 name = "grafeo-cuda-algos"
-version = "0.3.0"
+version = "0.6.5"
 dependencies = [
  "clap",
  "cudarc",
@@ -535,8 +542,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "grafeo-cuda-bench"
+version = "0.6.5"
+dependencies = [
+ "clap",
+ "grafeo-adapters",
+ "grafeo-common",
+ "grafeo-cuda",
+ "grafeo-cuda-core",
+ "grafeo-engine",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "grafeo-cuda-core"
-version = "0.3.0"
+version = "0.6.5"
 dependencies = [
  "cudarc",
  "grafeo-common",
@@ -548,8 +569,9 @@ dependencies = [
 
 [[package]]
 name = "grafeo-cuda-python"
-version = "0.3.0"
+version = "0.6.5"
 dependencies = [
+ "grafeo-cuda",
  "grafeo-cuda-algos",
  "grafeo-cuda-core",
  "pyo3",
@@ -557,9 +579,9 @@ dependencies = [
 
 [[package]]
 name = "grafeo-engine"
-version = "0.6.3"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a6ee5fad8b3bc169253bbe7be3895a540ca5651a8a10c0768cb8789b0bbaf5a"
+checksum = "d85c19b6e0213f309ff8261e68a1a5a6027b94be46b5988a1ec888e6e9928252"
 dependencies = [
  "arcstr",
  "bincode",
@@ -572,7 +594,6 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
  "parking_lot",
- "regex",
  "serde",
  "serde_json",
  "thiserror",
@@ -580,9 +601,9 @@ dependencies = [
 
 [[package]]
 name = "grafeo-storage"
-version = "0.6.3"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "322a9175fa727457e6e80047194ad41149cc8e8ec5435a42e7e3dc34a2302e9f"
+checksum = "b8b67a67f46912b46e9d72cca654dc40b1b959133589b46442dc7e46f01d710d"
 dependencies = [
  "bincode",
  "bytes",
@@ -675,7 +696,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "754ca22de805bb5744484a5b151a9e1a8e837d5dc232c2d7d8c2e3492edc8b60"
 dependencies = [
  "cfg-if",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -758,7 +779,7 @@ dependencies = [
  "libc",
  "redox_syscall 0.5.18",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -770,14 +791,14 @@ dependencies = [
  "libc",
  "redox_syscall 0.9.5",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "portable-atomic"
@@ -1003,7 +1024,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1032,9 +1053,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -1042,18 +1063,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1062,9 +1083,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -1092,9 +1113,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
-version = "1.16.5"
+version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
+checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "strsim"
@@ -1129,7 +1150,7 @@ dependencies = [
  "getrandom",
  "once_cell",
  "rustix",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1151,12 +1172,6 @@ dependencies = [
  "quote",
  "syn",
 ]
-
-[[package]]
-name = "tinyvec"
-version = "1.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "toml_datetime"
@@ -1205,15 +1220,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "unicode-normalization"
-version = "0.1.26"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
-dependencies = [
- "tinyvec",
-]
 
 [[package]]
 name = "unty"
@@ -1325,12 +1331,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]

@@ -35,9 +35,16 @@ static MODULE_ORIENTED: module_cache::ModuleCache = module_cache::ModuleCache::n
 /// 2. Prefix sum to get global edge-to-warp mapping
 /// 3. One warp per forward edge, cooperative intersection
 ///
-/// The graph must be a symmetric CSR with sorted neighbor lists, as built by
-/// `export_to_csr(store, true)` or `from_edge_pairs(edges, n, true)`.
-pub fn triangle_count(graph: &GpuGraph) -> Result<TriangleCountResult, CudaError> {
+/// The graph must be the simple undirected graph ([`GraphShape::Symmetric`](grafeo_cuda_core::shape::GraphShape::Symmetric)),
+/// as built by `export_simple_undirected` or `from_edge_pairs(edges, n, true)`;
+/// another shape fails with [`CudaError::WrongShape`]. `deadline`, when given, is
+/// checked before the first step and before the last, the count itself.
+pub fn triangle_count(
+    graph: &GpuGraph,
+    deadline: Option<Instant>,
+) -> Result<TriangleCountResult, CudaError> {
+    launch::require_symmetric(graph, "total_triangles")?;
+    launch::check_deadline(deadline)?;
     let start = Instant::now();
 
     // Nothing to launch, and the driver rejects empty grids.
@@ -107,6 +114,7 @@ pub fn triangle_count(graph: &GpuGraph) -> Result<TriangleCountResult, CudaError
         .synchronize()
         .map_err(|e| CudaError::Kernel(format!("sync failed: {e}")))?;
 
+    launch::check_deadline(deadline)?;
     let fwd_offsets_host = graph.stream.clone_dtoh(&fwd_offsets)?;
     let total_fwd_edges = fwd_offsets_host[graph.num_nodes as usize];
 

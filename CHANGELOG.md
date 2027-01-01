@@ -2,6 +2,45 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.6.5] - 2027-01-01
+
+Algorithm release: six more algorithms run on the GPU, graphs can stay there between calls, answers are tested against Grafeo 0.6.5's CPU algorithms, and the version now follows Grafeo's. Rust code must be updated for new signatures (see Changed). In Python, `GpuGraph.from_csr` refuses self-loops, duplicate entries and one-way edges unless `directed=True`, and PageRank results change in the last digits.
+
+### Added
+
+- **Clustering coefficients, k-core and connected components run on the GPU**: `clustering_coefficient`, `core_numbers` and `connected_components` equal Grafeo's CPU results, the coefficients to the last bit.
+- **Betweenness centrality runs on the GPU**: `betweenness_centrality` is exact, with every node as a source, and agrees with Grafeo's CPU within `1e-9`.
+- **Louvain and label propagation run on the GPU**: the same graph gives the same communities on every run, but they can differ from the CPU's. Louvain gives the CPU's own communities up to 4,096 edges; on larger graphs it scored between 7% below and 5% above the CPU.
+- **Truss numbers on the GPU**: `truss_decomposition` gives every edge's truss number and the largest one, equal to Grafeo's `ktruss_decomposition`; a graph of 4.2 million edges takes 1.3 s against the CPU's 45 s.
+- **Python `GpuGraph.from_edges`**: builds a graph from two lists of node indices in any order, so a Grafeo query's result can go straight to the GPU. The README has a complete example.
+- **`python -m grafeo_cuda` says whether the GPU path works**: it reports the driver, the device and a smoke test, and exits with 0 when GPU acceleration is available. `grafeo_cuda.diagnose()` returns the same report as a dict.
+- **The `grafeo-cuda` crate with `GpuAccelerator`**: it keeps graphs on the GPU and runs nine algorithms on them by Grafeo's names and arguments; `GpuAccelerator::supports` says, without a GPU, which calls run and whose answer can differ from the CPU's. Grafeo itself does not call it yet.
+- **Graphs stay on the GPU within a budget**: `GraphRegistry` holds them within a memory budget, by default half of the device's memory, that also covers each run's working memory. The least recently used graph makes room; a graph that cannot fit is refused with `CudaError::OutOfMemory`.
+- **Exporters for each graph shape**: `export_directed_multigraph` keeps parallel edges and self-loops, `export_simple_undirected` drops them, as Grafeo's directed and undirected algorithms read a graph.
+- **`grafeo-cuda-bench` compares the GPU with Grafeo's CPU**: it writes CPU, first-call and repeated-call times and whether the answers agree, with `--budget-gb` to stand for a smaller card.
+
+### Changed
+
+- **PageRank matches Grafeo's CPU**: it computes in double precision, stops by Grafeo's rule (no rank changed by `tolerance`) and agrees within `1e-12` on the test graphs. Ranks, `damping` and `tolerance` are `f64`.
+- **Algorithms take a deadline**: `pagerank`, `triangle_count` and `k_truss` have a last argument `deadline: Option<Instant>` and stop with `CudaError::DeadlineExceeded` once it passes.
+- **Graphs have a shape**: `CsrArrays`, `validate_csr` and `GpuGraph::from_csr_slices` take `GraphShape::Directed` or `GraphShape::Symmetric`, and an algorithm refuses the wrong one with `CudaError::WrongShape`. A symmetric graph with a self-loop, or an edge in only one direction, is refused with `CudaError::InvalidCsr`.
+- **`from_edge_pairs(.., false)` keeps parallel edges**: the directed result is the multigraph.
+- **Python GPU calls release the GIL**: other threads run while an algorithm does.
+- **Grafeo crates are optional**: `grafeo-cuda-core` needs them only with its `grafeo` feature, for the exporters and `GpuGraph::from_grafeo`.
+- **`CudaError` is `#[non_exhaustive]`**: it gains `DeadlineExceeded`, `WrongShape`, `UnknownHandle`, `Unsupported` and `DeviceOutOfMemory`.
+
+### Removed
+
+- **`export_to_csr`**: `export_directed_multigraph` and `export_simple_undirected` replace it.
+
+### Fixed
+
+- **Freeing a GPU graph on another thread no longer breaks later calls**: the next unrelated call failed with `CUDA_ERROR_INVALID_CONTEXT` when a graph was dropped on another thread than the one that made it.
+
+### Dependencies
+
+- **grafeo 0.6.5** (requires `=0.6.5`): `grafeo-engine`, `grafeo-adapters`, `grafeo-core` and `grafeo-common` move from `=0.6.3` together.
+
 ## [0.3.0] - 2026-11-16
 
 Toolchain release: grafeo-cuda follows grafeo 0.6.3 and needs Rust 1.100 or newer to build; stay on 0.2.0 for grafeo 0.6.2 or an older Rust. From the next release on, grafeo-cuda carries grafeo's version number and ships with it.

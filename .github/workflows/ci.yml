@@ -31,6 +31,9 @@ jobs:
         run: cargo xtask check-ptx
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy without the grafeo feature (the accelerator runtime path)
+        # Libraries only: the tests' dependencies would turn the feature on again.
+        run: cargo clippy -p grafeo-cuda-core -p grafeo-cuda-algos -p grafeo-cuda --no-default-features --lib -- -D warnings
 
   test:
     name: CPU tests (${{ matrix.os }})
@@ -68,6 +71,13 @@ jobs:
       # Hosted runners have no GPU, so this checks the module loads and exposes its classes.
       - name: Import the module
         run: .venv/bin/python -c "import sys, grafeo_cuda; assert grafeo_cuda.GpuDevice and grafeo_cuda.GpuGraph; print(sys.version, grafeo_cuda.__file__)"
+      # Without a GPU the diagnosis must still run and say why (exit code 1, not a crash).
+      - name: Diagnose
+        run: .venv/bin/python -m grafeo_cuda || test $? -eq 1
+      - name: Python tests (GPU tests skip)
+        run: |
+          uv pip install --python .venv/bin/python pytest
+          .venv/bin/python -m pytest -q crates/bindings/python/tests
 
   msrv:
     name: MSRV (1.100.0)

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "grafeo-cuda"
-version = "0.3.0"
+version = "0.6.5"
 description = "GPU-accelerated graph algorithms for the Grafeo graph database"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.12"
@@ -29,4 +29,6 @@ Repository = "https://github.com/GrafeoDB/grafeo-cuda"
 Documentation = "https://github.com/GrafeoDB/grafeo-cuda#readme"
 
 [tool.maturin]
-module-name = "grafeo_cuda"
+# Mixed layout: the `grafeo_cuda` package (python/) wraps the native module.
+python-source = "python"
+module-name = "grafeo_cuda._native"

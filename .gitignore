@@ -7,6 +7,8 @@ __pycache__/
 *.pyc
 .venv/
 *.egg-info/
+# The native module `maturin develop` builds next to the package sources
+crates/bindings/python/python/grafeo_cuda/_native.*
 
 # Benchmark results
 results/

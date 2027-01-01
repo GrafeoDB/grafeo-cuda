@@ -4,7 +4,9 @@
 //! `cargo test -p grafeo-cuda-algos -- --ignored` on a machine with a GPU.
 
 use grafeo_cuda_algos::{bfs, k_truss, pagerank, triangle_counting};
-use grafeo_cuda_core::{CudaError, GpuDevice, GpuGraph, from_edge_pairs, from_edge_pairs_oriented};
+use grafeo_cuda_core::{
+    CudaError, GpuDevice, GpuGraph, GraphShape, from_edge_pairs, from_edge_pairs_oriented,
+};
 
 /// Build a complete graph K4 (4 nodes, all pairs connected) as symmetric CSR.
 ///
@@ -45,7 +47,8 @@ fn device() -> GpuDevice {
 }
 
 fn create_gpu_graph(offsets: &[u32], targets: &[u32]) -> GpuGraph {
-    GpuGraph::from_csr_slices(offsets, targets, &device()).expect("Failed to transfer CSR to GPU")
+    GpuGraph::from_csr_slices(offsets, targets, GraphShape::Symmetric, &device())
+        .expect("Failed to transfer CSR to GPU")
 }
 
 #[test]
@@ -53,7 +56,7 @@ fn create_gpu_graph(offsets: &[u32], targets: &[u32]) -> GpuGraph {
 fn test_triangle_count_k4() {
     let (offsets, targets) = k4_csr();
     let graph = create_gpu_graph(&offsets, &targets);
-    let result = triangle_counting::triangle_count(&graph).expect("triangle_count failed");
+    let result = triangle_counting::triangle_count(&graph, None).expect("triangle_count failed");
     assert_eq!(result.total_triangles, 4, "K4 has exactly 4 triangles");
 }
 
@@ -62,7 +65,7 @@ fn test_triangle_count_k4() {
 fn test_triangle_count_path() {
     let (offsets, targets) = path5_csr();
     let graph = create_gpu_graph(&offsets, &targets);
-    let result = triangle_counting::triangle_count(&graph).expect("triangle_count failed");
+    let result = triangle_counting::triangle_count(&graph, None).expect("triangle_count failed");
     assert_eq!(result.total_triangles, 0, "Path graph has no triangles");
 }
 
@@ -100,11 +103,11 @@ fn test_bfs_path() {
 fn test_pagerank_k4() {
     let (offsets, targets) = k4_csr();
     let graph = create_gpu_graph(&offsets, &targets);
-    let result = pagerank::pagerank(&graph, 0.85, 100, 1e-6).expect("PageRank failed");
+    let result = pagerank::pagerank(&graph, 0.85, 100, 1e-6, None).expect("PageRank failed");
 
     assert!(result.converged, "PageRank should converge on K4");
     // Uniform graph: all ranks should be approximately 0.25
-    let expected = 0.25f32;
+    let expected = 0.25f64;
     for (i, &r) in result.ranks.iter().enumerate() {
         assert!(
             (r - expected).abs() < 0.01,
@@ -124,7 +127,7 @@ fn test_empty_graph() {
     assert_eq!((graph.num_nodes, graph.num_edges), (0, 0));
 
     assert_eq!(
-        triangle_counting::triangle_count(&graph)
+        triangle_counting::triangle_count(&graph, None)
             .unwrap()
             .total_triangles,
         0
@@ -135,11 +138,11 @@ fn test_empty_graph() {
             .total_triangles,
         0
     );
-    let ranks = pagerank::pagerank(&graph, 0.85, 20, 1e-6).unwrap();
-    assert_eq!(ranks.ranks, Vec::<f32>::new());
+    let ranks = pagerank::pagerank(&graph, 0.85, 20, 1e-6, None).unwrap();
+    assert_eq!(ranks.ranks, Vec::<f64>::new());
     assert!(ranks.converged);
     assert_eq!(
-        k_truss::k_truss(&graph, 3).unwrap().edges,
+        k_truss::k_truss(&graph, 3, None).unwrap().edges,
         Vec::<(u32, u32)>::new()
     );
     assert!(matches!(bfs::bfs(&graph, 0), Err(CudaError::Kernel(_))));
@@ -151,7 +154,7 @@ fn test_edgeless_graph() {
     let graph = create_gpu_graph(&[0, 0, 0, 0], &[]);
 
     assert_eq!(
-        triangle_counting::triangle_count(&graph)
+        triangle_counting::triangle_count(&graph, None)
             .unwrap()
             .total_triangles,
         0
@@ -163,7 +166,7 @@ fn test_edgeless_graph() {
         0
     );
     assert_eq!(
-        k_truss::k_truss(&graph, 3).unwrap().edges,
+        k_truss::k_truss(&graph, 3, None).unwrap().edges,
         Vec::<(u32, u32)>::new()
     );
 
@@ -172,7 +175,7 @@ fn test_edgeless_graph() {
     assert_eq!((result.reachable, result.max_depth), (1, 0));
 
     // Every node is dangling: the rank is spread evenly instead of leaking.
-    let ranks = pagerank::pagerank(&graph, 0.85, 50, 1e-7).unwrap();
+    let ranks = pagerank::pagerank(&graph, 0.85, 50, 1e-7, None).unwrap();
     for (i, &r) in ranks.ranks.iter().enumerate() {
         assert!((r - 1.0 / 3.0).abs() < 1e-5, "node {i} rank {r}");
     }
@@ -251,7 +254,7 @@ fn test_invalid_csr_is_rejected_before_transfer() {
         (&[0, 2, 2], &[1, 0]),
     ];
     for (offsets, targets) in cases {
-        let result = GpuGraph::from_csr_slices(offsets, targets, &device);
+        let result = GpuGraph::from_csr_slices(offsets, targets, GraphShape::Symmetric, &device);
         assert!(
             matches!(result, Err(CudaError::InvalidCsr(_))),
             "{offsets:?} / {targets:?} was accepted"
@@ -266,7 +269,7 @@ fn test_argument_errors() {
     let graph = create_gpu_graph(&offsets, &targets);
     assert!(matches!(bfs::bfs(&graph, 4), Err(CudaError::Kernel(_))));
     assert!(matches!(
-        k_truss::k_truss(&graph, 2),
+        k_truss::k_truss(&graph, 2, None),
         Err(CudaError::Kernel(_))
     ));
 }

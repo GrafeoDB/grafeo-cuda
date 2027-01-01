@@ -1,30 +1,39 @@
-//! GPU PageRank via iterative sparse matrix-vector multiplication (SpMV).
+//! GPU PageRank with Grafeo's CPU semantics, in `f64`, bitwise repeatable.
 //!
-//! Each iteration: rank_new[v] = (1-d)/N + d * (sum(rank[u] / deg[u]) + dangling/N)
-//! for all in-neighbors u of v, where `dangling` is the total rank of nodes
-//! without outgoing edges. Spreading that rank over all nodes keeps the ranks
-//! summing to 1 and matches Grafeo's CPU PageRank.
-//! Convergence is checked on-device via a reduction kernel (no per-iteration D2H
-//! transfers of the rank vectors).
+//! Each iteration: `new[v] = (1 - d) / n + d * dangling / n + sum(d * old[u] /
+//! outdeg[u])` over the in-sources `u` of `v`, where `dangling` is the total
+//! rank of nodes without outgoing edges. The run stops when no node's rank
+//! changed by `tolerance` or more (Grafeo's CPU rule, the largest per-node
+//! change), or after `max_iterations`.
 //!
-//! Requires symmetric CSR (undirected) or a transpose CSR for directed graphs.
+//! The graph's shape decides what PageRank reads, as on the CPU: a
+//! [`GraphShape::Directed`] graph is the directed multigraph (parallel edges
+//! counted, self-loops kept) and its in-edges come from its reverse CSR; a
+//! [`GraphShape::Symmetric`] graph is the simple undirected graph and is its
+//! own reverse.
+//!
+//! Every reduction runs in a fixed order and nothing uses floating point
+//! atomics, so a graph gives the same bits on every run on the same device
+//! model.
 
 use std::time::Instant;
 
-use cudarc::driver::{LaunchConfig, PushKernelArg};
+use cudarc::driver::{CudaSlice, PushKernelArg};
 use grafeo_cuda_core::error::CudaError;
 use grafeo_cuda_core::gpu_graph::GpuGraph;
+use grafeo_cuda_core::shape::GraphShape;
 
+use crate::launch::kernel_error;
 use crate::{launch, module_cache};
 
 /// Result of GPU PageRank computation.
 #[derive(Debug, Clone)]
 pub struct PageRankResult {
     /// Rank values indexed by node (contiguous 0-based).
-    pub ranks: Vec<f32>,
+    pub ranks: Vec<f64>,
     /// Number of iterations performed.
     pub iterations: u32,
-    /// Whether the algorithm converged within tolerance.
+    /// Whether an iteration changed no rank by `tolerance` or more.
     pub converged: bool,
     /// Wall-clock time including all iterations and transfers.
     pub time_seconds: f64,
@@ -35,23 +44,20 @@ static MODULE: module_cache::ModuleCache = module_cache::ModuleCache::new();
 
 /// Run PageRank on the GPU.
 ///
-/// Uses iterative SpMV with configurable damping factor, maximum iterations,
-/// and convergence tolerance. Convergence is checked entirely on-device via
-/// a shared-memory reduction kernel: the run stops once the L1 norm of the
-/// change between two iterations drops below `tolerance`. (Grafeo's CPU
-/// PageRank compares the largest per-node change instead.)
-///
-/// Ranks are `f32`. Parallel edges count once, because the CSR export
-/// deduplicates them; Grafeo's CPU PageRank weighs them by multiplicity.
+/// `deadline`, when given, is checked before every iteration; once it has
+/// passed the run stops with [`CudaError::DeadlineExceeded`] (a launched
+/// iteration always completes).
 pub fn pagerank(
     graph: &GpuGraph,
-    damping: f32,
+    damping: f64,
     max_iterations: u32,
-    tolerance: f32,
+    tolerance: f64,
+    deadline: Option<Instant>,
 ) -> Result<PageRankResult, CudaError> {
     let start = Instant::now();
-    let n = graph.num_nodes as usize;
+    launch::check_deadline(deadline)?;
 
+    let n = graph.num_nodes as usize;
     // No nodes, no ranks; the driver would also reject the empty grid.
     if n == 0 {
         return Ok(PageRankResult {
@@ -62,138 +68,142 @@ pub fn pagerank(
         });
     }
 
-    let ctx = graph.stream.context();
+    let (in_offsets, in_sources): (&CudaSlice<u32>, &CudaSlice<u32>) = match graph.shape {
+        GraphShape::Symmetric => (&graph.offsets, &graph.targets),
+        GraphShape::Directed => {
+            let reverse = graph.reverse.as_ref().ok_or_else(|| {
+                CudaError::Kernel("directed graph without its reverse CSR".to_string())
+            })?;
+            (&reverse.offsets, &reverse.sources)
+        }
+    };
+
+    let stream = &graph.stream;
     let funcs = module_cache::get_or_load(
         &MODULE,
-        ctx,
+        stream.context(),
         PTX,
         &[
-            "pagerank_iteration_kernel",
             "compute_out_degrees_kernel",
-            "pagerank_diff_kernel",
-            "pagerank_dangling_sum_kernel",
+            "pagerank_dangling_partial_kernel",
+            "pagerank_diff_partial_kernel",
+            "reduce_sum_kernel",
+            "reduce_max_kernel",
+            "pagerank_pull_kernel",
         ],
     )?;
-    let iter_func = &funcs[0];
-    let degree_func = &funcs[1];
-    let diff_func = &funcs[2];
-    let dangling_func = &funcs[3];
+    let [
+        degree_func,
+        dangling_func,
+        diff_func,
+        sum_func,
+        max_func,
+        pull_func,
+    ] = &funcs[..]
+    else {
+        unreachable!("six kernels requested");
+    };
 
-    // Initialize uniform ranks
-    let initial_rank = 1.0f32 / n as f32;
-    let mut ranks_a = graph.stream.clone_htod(&vec![initial_rank; n])?;
-    let mut ranks_b = graph.stream.alloc_zeros::<f32>(n)?;
+    let node_config = launch::thread_per_item(graph.num_nodes);
+    let blocks = node_config.grid_dim.0;
+    let single_block = launch::thread_per_item(1);
 
-    // Compute out-degrees on GPU
-    let mut out_degrees = graph.stream.alloc_zeros::<u32>(n)?;
-    let config = launch::thread_per_item(graph.num_nodes);
+    let mut ranks_old = stream.clone_htod(&vec![1.0 / n as f64; n])?;
+    let mut ranks_new = stream.alloc_zeros::<f64>(n)?;
+    let mut out_degrees = stream.alloc_zeros::<u32>(n)?;
+    let mut partials = stream.alloc_zeros::<f64>(blocks as usize)?;
+    let mut dangling_sum = stream.alloc_zeros::<f64>(1)?;
+    let mut max_change = stream.alloc_zeros::<f64>(1)?;
 
     // SAFETY: offsets has num_nodes + 1 entries and out_degrees num_nodes.
     unsafe {
-        graph
-            .stream
+        stream
             .launch_builder(degree_func)
             .arg(&graph.offsets)
             .arg(&graph.num_nodes)
             .arg(&mut out_degrees)
-            .launch(config)
+            .launch(node_config)
     }
-    .map_err(|e| CudaError::Kernel(format!("degree kernel failed: {e}")))?;
-
-    // Single f32 accumulators for the dangling rank and the convergence check.
-    let mut dangling_buf = graph.stream.alloc_zeros::<f32>(1)?;
-    let mut diff_buf = graph.stream.alloc_zeros::<f32>(1)?;
-
-    let reduce_config = LaunchConfig {
-        shared_mem_bytes: launch::THREADS_PER_BLOCK * 4, // sizeof(float) per thread
-        ..config
-    };
+    .map_err(kernel_error("degree kernel"))?;
 
     let mut converged = false;
     let mut iterations = 0u32;
+    while iterations < max_iterations {
+        launch::check_deadline(deadline)?;
 
-    for _ in 0..max_iterations {
-        graph.stream.memset_zeros(&mut dangling_buf)?;
-
-        // SAFETY: ranks_a and out_degrees hold num_nodes entries; dangling_buf one.
+        // SAFETY: ranks_old and out_degrees hold num_nodes entries and partials
+        // one per block of node_config; the reduction reads blocks partials and
+        // writes one result.
         unsafe {
-            graph
-                .stream
+            stream
                 .launch_builder(dangling_func)
-                .arg(&ranks_a)
+                .arg(&ranks_old)
                 .arg(&out_degrees)
                 .arg(&graph.num_nodes)
-                .arg(&mut dangling_buf)
-                .launch(reduce_config)
+                .arg(&mut partials)
+                .launch(node_config)
+                .map_err(kernel_error("dangling kernel"))?;
+            stream
+                .launch_builder(sum_func)
+                .arg(&partials)
+                .arg(&blocks)
+                .arg(&mut dangling_sum)
+                .launch(single_block)
+                .map_err(kernel_error("sum kernel"))?;
         }
-        .map_err(|e| CudaError::Kernel(format!("dangling kernel failed: {e}")))?;
 
-        // SAFETY: the CSR was validated on transfer, so every target indexes
-        // ranks_a and out_degrees. ranks_a (input) and ranks_b (output) are
-        // valid device buffers of size n.
+        // SAFETY: the CSR was validated on transfer, so every in-source indexes
+        // ranks_old and out_degrees; in_offsets has num_nodes + 1 entries and
+        // ranks_new num_nodes.
         unsafe {
-            graph
-                .stream
-                .launch_builder(iter_func)
-                .arg(&graph.offsets)
-                .arg(&graph.targets)
-                .arg(&ranks_a)
-                .arg(&mut ranks_b)
+            stream
+                .launch_builder(pull_func)
+                .arg(in_offsets)
+                .arg(in_sources)
+                .arg(&ranks_old)
+                .arg(&mut ranks_new)
                 .arg(&out_degrees)
-                .arg(&dangling_buf)
+                .arg(&dangling_sum)
                 .arg(&graph.num_nodes)
                 .arg(&damping)
-                .launch(config)
+                .launch(node_config)
         }
-        .map_err(|e| CudaError::Kernel(format!("iteration kernel failed: {e}")))?;
+        .map_err(kernel_error("pull kernel"))?;
+
+        // SAFETY: both rank buffers hold num_nodes entries; partials one per
+        // block; max_change one.
+        unsafe {
+            stream
+                .launch_builder(diff_func)
+                .arg(&ranks_old)
+                .arg(&ranks_new)
+                .arg(&graph.num_nodes)
+                .arg(&mut partials)
+                .launch(node_config)
+                .map_err(kernel_error("diff kernel"))?;
+            stream
+                .launch_builder(max_func)
+                .arg(&partials)
+                .arg(&blocks)
+                .arg(&mut max_change)
+                .launch(single_block)
+                .map_err(kernel_error("max kernel"))?;
+        }
 
         iterations += 1;
-
-        // Compute L1 norm of (ranks_a - ranks_b) entirely on GPU
-        graph.stream.memset_zeros(&mut diff_buf)?;
-
-        // SAFETY: both rank buffers hold num_nodes entries; diff_buf one.
-        unsafe {
-            graph
-                .stream
-                .launch_builder(diff_func)
-                .arg(&ranks_a)
-                .arg(&ranks_b)
-                .arg(&graph.num_nodes)
-                .arg(&mut diff_buf)
-                .launch(reduce_config)
-        }
-        .map_err(|e| CudaError::Kernel(format!("diff kernel failed: {e}")))?;
-
-        // Only transfer 4 bytes (one float) instead of 2*N*4 bytes
-        graph
-            .stream
-            .synchronize()
-            .map_err(|e| CudaError::Kernel(format!("synchronize failed: {e}")))?;
-
-        let diff_host = graph.stream.clone_dtoh(&diff_buf)?;
-        let diff = diff_host[0];
-
-        std::mem::swap(&mut ranks_a, &mut ranks_b);
-
-        if diff < tolerance {
+        let change = stream.clone_dtoh(&max_change)?[0];
+        std::mem::swap(&mut ranks_old, &mut ranks_new);
+        if change < tolerance {
             converged = true;
             break;
         }
     }
 
-    graph
-        .stream
-        .synchronize()
-        .map_err(|e| CudaError::Kernel(format!("synchronize failed: {e}")))?;
-
-    let ranks = graph.stream.clone_dtoh(&ranks_a)?;
-    let elapsed = start.elapsed().as_secs_f64();
-
+    let ranks = stream.clone_dtoh(&ranks_old)?;
     Ok(PageRankResult {
         ranks,
         iterations,
         converged,
-        time_seconds: elapsed,
+        time_seconds: start.elapsed().as_secs_f64(),
     })
 }

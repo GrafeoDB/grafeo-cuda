@@ -1,12 +1,14 @@
 //! CPU-only tests for the CSR bridge: Grafeo `GraphStore` export, the edge-pair
 //! builders, the TSV parser and CSR validation. None of these need a GPU.
+//!
+//! The exporters need the `grafeo` feature (`required-features` in Cargo.toml).
 
 use std::collections::{BTreeSet, HashMap};
 
 use grafeo_common::types::{EdgeId, NodeId, Value};
 use grafeo_cuda_core::{
-    CsrArrays, CudaError, export_to_csr, from_edge_pairs, from_edge_pairs_oriented,
-    parse_tsv_to_edges, validate_csr,
+    CsrArrays, CudaError, GraphShape, export_directed_multigraph, export_simple_undirected,
+    from_edge_pairs, from_edge_pairs_oriented, parse_tsv_to_edges, validate_csr,
 };
 use grafeo_engine::GrafeoDB;
 use grafeo_engine::database::BatchEdge;
@@ -95,7 +97,11 @@ impl Db {
 
     fn export(&self, symmetric: bool) -> CsrArrays {
         let snap = self.0.snapshot().unwrap();
-        export_to_csr(snap.store(), snap.view(), symmetric).unwrap()
+        if symmetric {
+            export_simple_undirected(snap.store(), snap.view()).unwrap()
+        } else {
+            export_directed_multigraph(snap.store(), snap.view()).unwrap()
+        }
     }
 }
 
@@ -185,7 +191,7 @@ fn directed_export_keeps_only_outgoing_edges() {
 }
 
 #[test]
-fn self_loops_appear_once() {
+fn self_loops_stay_directed_only() {
     let store = Db::new();
     let alix = store.create_node(&["Person"]);
     let gus = store.create_node(&["Person"]);
@@ -195,14 +201,14 @@ fn self_loops_appear_once() {
     let directed = store.export(false);
     assert_csr_eq(&directed, &[0, 2, 2], &[0, 1]);
 
-    // The symmetric pass visits the loop twice (as u -> v and v -> u); it must
-    // still produce a single entry.
+    // A symmetric graph is simple: the loop is not an edge of it, as in
+    // Grafeo's undirected CPU algorithms.
     let symmetric = store.export(true);
-    assert_csr_eq(&symmetric, &[0, 2, 3], &[0, 1, 0]);
+    assert_csr_eq(&symmetric, &[0, 1, 2], &[1, 0]);
 }
 
 #[test]
-fn parallel_edges_collapse() {
+fn parallel_edges_stay_directed_and_collapse_symmetric() {
     let store = Db::new();
     let alix = store.create_node(&["Person"]);
     let gus = store.create_node(&["Person"]);
@@ -211,10 +217,39 @@ fn parallel_edges_collapse() {
     store.create_edge(gus, alix, "KNOWS");
 
     let directed = store.export(false);
-    assert_csr_eq(&directed, &[0, 1, 2], &[1, 0]);
+    assert_csr_eq(&directed, &[0, 2, 3], &[1, 1, 0]);
 
     let symmetric = store.export(true);
     assert_csr_eq(&symmetric, &[0, 1, 2], &[1, 0]);
+}
+
+/// Nodes a, b, c with a -> b twice, b -> b and b -> c.
+fn shapes_store() -> Db {
+    let store = Db::new();
+    let a = store.create_node(&["Person"]);
+    let b = store.create_node(&["Person"]);
+    let c = store.create_node(&["Person"]);
+    store.create_edge(a, b, "KNOWS");
+    store.create_edge(a, b, "KNOWS");
+    store.create_edge(b, b, "KNOWS");
+    store.create_edge(b, c, "KNOWS");
+    store
+}
+
+#[test]
+fn directed_keeps_parallel_edges_and_self_loops() {
+    let csr = shapes_store().export(false);
+    assert_eq!(csr.shape, GraphShape::Directed);
+    assert_eq!(csr.offsets, vec![0, 2, 4, 4]);
+    assert_eq!(csr.targets, vec![1, 1, 1, 2]);
+}
+
+#[test]
+fn simple_undirected_drops_parallel_edges_and_self_loops() {
+    let csr = shapes_store().export(true);
+    assert_eq!(csr.shape, GraphShape::Symmetric);
+    assert_eq!(csr.offsets, vec![0, 1, 3, 4]);
+    assert_eq!(csr.targets, vec![1, 0, 2, 1]);
 }
 
 /// Builds Alix -> Gus -> Vincent -> Jules and Alix -> Jules, then deletes Gus.
@@ -337,7 +372,8 @@ fn build_store(spec: &GraphSpec) -> Db {
 }
 
 /// Expected CSR computed from the spec alone: nodes in creation order minus the
-/// deleted ones, edges whose endpoints both survive, set semantics per list.
+/// deleted ones, edges whose endpoints both survive. Directed lists keep every
+/// edge (a sorted multiset); symmetric lists are sets without self-loops.
 fn expected_csr(spec: &GraphSpec, symmetric: bool) -> (Vec<u32>, Vec<u32>) {
     let mut index = HashMap::new();
     for (node, &(deleted, _)) in spec.node_deletes.iter().enumerate() {
@@ -346,18 +382,30 @@ fn expected_csr(spec: &GraphSpec, symmetric: bool) -> (Vec<u32>, Vec<u32>) {
         }
     }
     let mut sets = vec![BTreeSet::new(); index.len()];
+    let mut lists = vec![Vec::new(); index.len()];
     for &(src, dst, deleted) in &spec.edges {
         if deleted {
             continue;
         }
         if let (Some(&u), Some(&v)) = (index.get(&src), index.get(&dst)) {
-            sets[u as usize].insert(v);
-            if symmetric {
+            lists[u as usize].push(v);
+            if u != v {
+                sets[u as usize].insert(v);
                 sets[v as usize].insert(u);
             }
         }
     }
-    csr_from_sets(&sets)
+    if symmetric {
+        return csr_from_sets(&sets);
+    }
+    let mut offsets = vec![0u32];
+    let mut targets = Vec::new();
+    for mut list in lists {
+        list.sort_unstable();
+        targets.extend(list);
+        offsets.push(targets.len() as u32);
+    }
+    (offsets, targets)
 }
 
 proptest! {
@@ -524,7 +572,7 @@ fn tsv_parser_reports_missing_file() {
 // ---- validate_csr ----
 
 fn invalid(offsets: &[u32], targets: &[u32]) -> String {
-    match validate_csr(offsets, targets) {
+    match validate_csr(offsets, targets, GraphShape::Symmetric) {
         Err(CudaError::InvalidCsr(message)) => message,
         other => panic!("expected InvalidCsr for {offsets:?} / {targets:?}, got {other:?}"),
     }
@@ -532,11 +580,18 @@ fn invalid(offsets: &[u32], targets: &[u32]) -> String {
 
 #[test]
 fn validate_accepts_well_formed_csr() {
-    validate_csr(&[0], &[]).unwrap();
-    validate_csr(&[0, 0, 0], &[]).unwrap();
-    validate_csr(&[0, 3, 6, 9, 12], &[1, 2, 3, 0, 2, 3, 0, 1, 3, 0, 1, 2]).unwrap();
-    // Self-loops are allowed.
-    validate_csr(&[0, 2, 3], &[0, 1, 0]).unwrap();
+    for shape in [GraphShape::Directed, GraphShape::Symmetric] {
+        validate_csr(&[0], &[], shape).unwrap();
+        validate_csr(&[0, 0, 0], &[], shape).unwrap();
+        validate_csr(
+            &[0, 3, 6, 9, 12],
+            &[1, 2, 3, 0, 2, 3, 0, 1, 3, 0, 1, 2],
+            shape,
+        )
+        .unwrap();
+    }
+    // Self-loops only in a directed graph.
+    validate_csr(&[0, 2, 3], &[0, 1, 0], GraphShape::Directed).unwrap();
 }
 
 #[test]

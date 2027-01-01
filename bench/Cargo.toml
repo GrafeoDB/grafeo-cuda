@@ -1,0 +1,27 @@
+[package]
+name = "grafeo-cuda-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Cold and warm benchmarks of the GPU accelerator against Grafeo's CPU algorithms."
+publish = false
+
+[[bin]]
+name = "grafeo-cuda-bench"
+path = "src/main.rs"
+
+[dependencies]
+grafeo-cuda.workspace = true
+grafeo-cuda-core = { workspace = true, features = ["grafeo"] }
+grafeo-engine.workspace = true
+grafeo-adapters.workspace = true
+grafeo-common.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

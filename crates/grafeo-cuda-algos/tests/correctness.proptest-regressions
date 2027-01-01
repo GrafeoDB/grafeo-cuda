@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc e35b9e41219d6350e130d6708c5efbed12b469ac0ff267a751c37abcfd6866b1 # shrinks to (n, edges) = (1, [])
+cc 93ebcf71da02f1190a1aaa714c6bf13fe9853e20b9aea34b2778b9cc3a22541d # shrinks to (n, edges) = (2, [(0, 0)])
+cc c31b06d97d19f89229482c4f2f534d977a08763fff86a446587a9463f7d2ccd9 # shrinks to (n, edges) = (8, [(0, 5), (3, 6), (2, 5), (5, 7), (0, 3), (7, 2), (6, 3), (5, 5), (2, 7), (1, 1), (5, 2), (2, 3), (1, 3), (1, 5), (3, 3), (0, 5), (1, 5)])

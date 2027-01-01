@@ -4,6 +4,23 @@ use cudarc::driver::{CudaContext, CudaStream, result};
 
 use crate::error::CudaError;
 
+/// The installed NVIDIA driver's CUDA version (`12050` for CUDA 12.5), or
+/// `None` when no driver library can be loaded. Never panics, also on
+/// machines without NVIDIA hardware.
+#[allow(unsafe_code)]
+pub fn driver_version() -> Option<i32> {
+    // SAFETY: `is_culib_present` only tries to load the driver library; the
+    // version query runs only once it is loaded, and writes one c_int.
+    unsafe {
+        if !cudarc::driver::sys::is_culib_present() {
+            return None;
+        }
+        let mut version: std::ffi::c_int = 0;
+        let status = cudarc::driver::sys::cuDriverGetVersion(&raw mut version);
+        (status == cudarc::driver::sys::CUresult::CUDA_SUCCESS).then_some(version)
+    }
+}
+
 /// Properties of a CUDA device.
 #[derive(Debug, Clone)]
 pub struct DeviceProperties {

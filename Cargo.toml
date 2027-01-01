@@ -3,16 +3,19 @@ resolver = "2"
 members = [
     "crates/grafeo-cuda-core",
     "crates/grafeo-cuda-algos",
+    "crates/grafeo-cuda",
     "crates/bindings/python",
+    "bench",
     "xtask",
 ]
 default-members = [
     "crates/grafeo-cuda-core",
     "crates/grafeo-cuda-algos",
+    "crates/grafeo-cuda",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.6.5"
 edition = "2024"
 rust-version = "1.100.0"
 license = "Apache-2.0"
@@ -21,8 +24,9 @@ authors = ["S.T. Grond"]
 
 [workspace.dependencies]
 # Internal crates
-grafeo-cuda-core = { path = "crates/grafeo-cuda-core", version = "0.3.0" }
-grafeo-cuda-algos = { path = "crates/grafeo-cuda-algos", version = "0.3.0" }
+grafeo-cuda-core = { path = "crates/grafeo-cuda-core", version = "0.6.5" }
+grafeo-cuda-algos = { path = "crates/grafeo-cuda-algos", version = "0.6.5", default-features = false }
+grafeo-cuda = { path = "crates/grafeo-cuda", version = "0.6.5" }
 
 # Grafeo implementation crates, pinned exactly.
 #
@@ -33,10 +37,10 @@ grafeo-cuda-algos = { path = "crates/grafeo-cuda-algos", version = "0.3.0" }
 # Implementation crates may change their API in any release, so they are pinned
 # with `=` and bumped deliberately together. To build against a local Grafeo
 # checkout, uncomment the `[patch.crates-io]` section at the bottom of this file.
-grafeo-engine = { version = "=0.6.3", features = ["algos", "gql"] }
-grafeo-adapters = { version = "=0.6.3", features = ["gql", "algos"] }
-grafeo-core = "=0.6.3"
-grafeo-common = "=0.6.3"
+grafeo-engine = { version = "=0.6.5", features = ["algos", "gql"] }
+grafeo-adapters = { version = "=0.6.5", features = ["gql", "algos"] }
+grafeo-core = "=0.6.5"
+grafeo-common = "=0.6.5"
 
 # GPU. The CUDA version is fixed rather than read from nvcc at build time, so
 # builds need no CUDA toolkit and do not depend on the machine they run on.

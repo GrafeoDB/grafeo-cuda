@@ -35,14 +35,14 @@ fn main() {
 
     // Warmup
     for _ in 0..args.warmup {
-        let _ = k_truss::k_truss(&gpu_graph, args.k);
+        let _ = k_truss::k_truss(&gpu_graph, args.k, None);
     }
 
     let mut times = Vec::with_capacity(args.runs);
     let mut last_result = None;
 
     for _ in 0..args.runs {
-        let result = k_truss::k_truss(&gpu_graph, args.k).expect("k_truss failed");
+        let result = k_truss::k_truss(&gpu_graph, args.k, None).expect("k_truss failed");
         times.push(result.time_seconds);
         last_result = Some(result);
     }
